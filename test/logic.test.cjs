@@ -1,0 +1,119 @@
+const assert = require("node:assert/strict")
+const L = require("../logic.js")
+
+// normalizeDoc -------------------------------------------------------------------------------
+let doc = L.normalizeDoc(null)
+assert.deepEqual(doc, L.emptyDoc())
+
+doc = L.normalizeDoc({
+  groups: [
+    { id: "a", name: " 游戏 ", color: "accent", projectKeys: ["k1", "k2", "k1"] },
+    { id: "a", name: "重复", color: "bad", projectKeys: ["k2", "k3"] },
+  ],
+  collapsedGroups: { a: true, gone: true },
+  expandedProjects: { k1: true, k9: false },
+  sectionCollapsed: 1,
+})
+assert.equal(doc.groups.length, 2)
+assert.equal(doc.groups[0].name, "游戏")
+assert.deepEqual(doc.groups[0].projectKeys, ["k1", "k2"])
+assert.notEqual(doc.groups[1].id, "a")
+assert.deepEqual(doc.groups[1].projectKeys, ["k3"])
+assert.equal(doc.groups[1].color, L.COLORS[1].token)
+assert.deepEqual(doc.collapsedGroups, { a: true })
+assert.deepEqual(doc.expandedProjects, { k1: true })
+assert.equal(doc.sectionCollapsed, true)
+
+// normalizeDir / basename --------------------------------------------------------------------
+assert.equal(L.normalizeDir("E:\\work\\Game\\"), "e:\\work\\game")
+assert.equal(L.normalizeDir("e:/work/Game"), "e:\\work\\game")
+assert.equal(L.normalizeDir("C:\\"), "c:\\")
+assert.equal(L.normalizeDir("/Users/demo/code/lumen/"), "/Users/demo/code/lumen")
+assert.equal(L.basename("E:\\work\\Game"), "Game")
+assert.equal(L.basename("/Users/demo/code/lumen"), "lumen")
+assert.equal(L.basename("C:\\"), "C:\\")
+
+// buildProjectMap: dedupe catalog rows, merge sessions, ignore child sessions ----------------
+const catalog = [
+  { id: "old", canonical: "E:\\work\\Game", icon: { url: "data:image/png;base64,old" }, time: { active: 10, updated: 10 } },
+  { id: "new", canonical: "e:/work/Game/", name: "游戏项目", icon: { url: "data:image/png;base64,new" }, time: { active: 20, updated: 20 } },
+  { id: "idle", canonical: "E:\\work\\Idle", time: { active: 5, updated: 5 } },
+  { id: "solo", canonical: "C:\\Users\\demo", time: { active: 1, updated: 1 } },
+]
+const sessions = [
+  { id: "s1", projectId: "old", directory: "E:\\work\\Game", title: "旧会话", updated: 100, busy: true },
+  { id: "s2", projectId: "new", directory: "E:\\work\\Game", title: "新会话", updated: 200, status: "waiting-permission" },
+  { id: "s3", projectId: "new", directory: "E:\\work\\Game", title: "子会话", parentId: "s2", updated: 300 },
+  { id: "s4", projectId: "missing", directory: "E:\\work\\Ghost", title: "幽灵", updated: 50 },
+]
+const map = L.buildProjectMap(catalog, sessions)
+assert.deepEqual(Object.keys(map).sort(), ["c:\\users\\demo", "e:\\work\\game", "e:\\work\\ghost", "e:\\work\\idle"].sort())
+
+const game = map["e:\\work\\game"]
+assert.equal(game.name, "游戏项目")
+assert.equal(game.iconUrl, "data:image/png;base64,old")
+assert.equal(game.id, "new")
+assert.equal(game.sessionCount, 2)
+assert.equal(game.active, true)
+assert.equal(game.busy, true)
+assert.equal(game.waiting, true)
+assert.deepEqual(game.sessions.map((session) => session.id), ["s2", "s1"])
+assert.equal(map["e:\\work\\idle"].active, false)
+assert.equal(map["e:\\work\\ghost"].active, true)
+assert.equal(map["e:\\work\\ghost"].name, "Ghost")
+
+// groups ------------------------------------------------------------------------------------
+doc = L.emptyDoc()
+let result = L.createGroup(doc, "游戏项目", "accent", "g1")
+assert.equal(result.id, "g1")
+doc = result.doc
+result = L.createGroup(doc, "工具", "status-info", "g2")
+doc = result.doc
+
+doc = L.assignProject(doc, "e:\\work\\game", "g1")
+doc = L.assignProject(doc, "e:\\work\\idle", "g1")
+doc = L.assignProject(doc, "e:\\work\\idle", "g2") // move between groups
+assert.deepEqual(doc.groups[0].projectKeys, ["e:\\work\\game"])
+assert.deepEqual(doc.groups[1].projectKeys, ["e:\\work\\idle"])
+assert.equal(L.groupIdOf(doc, "e:\\work\\idle"), "g2")
+
+doc = L.moveGroup(doc, "g2", -1)
+assert.deepEqual(doc.groups.map((group) => group.id), ["g2", "g1"])
+doc = L.renameGroup(doc, "g2", "  工具链  ")
+assert.equal(doc.groups[0].name, "工具链")
+doc = L.renameGroup(doc, "g2", "   ")
+assert.equal(doc.groups[0].name, "工具链")
+doc = L.setGroupColor(doc, "g2", "status-success")
+assert.equal(doc.groups[0].color, "status-success")
+doc = L.setGroupColor(doc, "g2", "not-a-color")
+assert.equal(doc.groups[0].color, "status-success")
+
+doc = L.toggleGroupCollapsed(doc, "g2")
+assert.equal(doc.collapsedGroups.g2, true)
+doc = L.toggleGroupCollapsed(doc, "g2")
+assert.equal(doc.collapsedGroups.g2, undefined)
+doc = L.setProjectExpanded(doc, "e:\\work\\game", true)
+assert.equal(doc.expandedProjects["e:\\work\\game"], true)
+doc = L.setSectionCollapsed(doc, true)
+assert.equal(doc.sectionCollapsed, true)
+
+doc = L.unassignProject(doc, "e:\\work\\game")
+assert.equal(L.groupIdOf(doc, "e:\\work\\game"), "")
+doc = L.assignProject(doc, "e:\\work\\game", "g2")
+doc = L.deleteGroup(doc, "g2")
+assert.deepEqual(doc.groups.map((group) => group.id), ["g1"])
+assert.equal(L.groupIdOf(doc, "e:\\work\\game"), "")
+
+// search / candidates -----------------------------------------------------------------------
+assert.deepEqual(L.searchProjects([game, map["e:\\work\\idle"]], "游戏").map((p) => p.key), ["e:\\work\\game"])
+assert.deepEqual(L.searchProjects([game, map["e:\\work\\idle"]], "work idle").map((p) => p.key), ["e:\\work\\idle"])
+
+doc = L.emptyDoc()
+doc = L.createGroup(doc, "A", "accent", "ga").doc
+doc = L.assignProject(doc, "e:\\work\\game", "ga")
+const candidates = L.candidateProjects(map, doc, "ga", "")
+assert.ok(!candidates.some((p) => p.key === "e:\\work\\game"))
+assert.equal(candidates[0].key, "e:\\work\\ghost")
+assert.equal(L.candidateProjects(map, doc, "ga", "游戏").length, 0)
+
+console.log("logic tests passed")
