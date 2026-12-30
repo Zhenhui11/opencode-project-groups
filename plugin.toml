@@ -1,10 +1,10 @@
 #:schema https://opencode.ai/docs/build/plugins/gui/plugin.schema.json
 id = "project-groups"
 name = "项目分组"
-version = "0.2.0"
+version = "0.3.0"
 contract = "1.22"
 entry = "init.js"
-description = "在 Home 左侧项目列表按分组整理项目，提供默认“全部/未分组”分栏，并在侧边栏同步显示分组。"
+description = "Home 三栏项目浏览器：左侧分组、中间项目、右侧会话；支持默认“全部/未分组”分栏与分组/项目/会话排序。"
 capabilities = []
 
 [[stores]]

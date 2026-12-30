@@ -38,6 +38,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const searchEditor = ctx.CreateEditor("")
   const newNameEditor = ctx.CreateEditor("")
   const renameEditor = ctx.CreateEditor("")
+  const homeSearchEditor = ctx.CreateEditor("")
 
   const dialog = {
     view: "all",
@@ -52,7 +53,8 @@ module.exports = plugin.defineWindow((ctx) => {
   let catalogVersion = 0
   let docCache = { version: -1, doc: L.emptyDoc() }
   let homeTab = "all"
-  let homeUngroupedCollapsed = false
+  let homeProjectKey = ""
+  let homeSearch = ""
   // Set by the sidebar slot during a render pass. On Home, the overlay replaces the native
   // projects column only when the navigation sidebar is not mounted (top-tabs layout or a
   // collapsed sidebar); a mounted sidebar already shows the groups itself.
@@ -70,6 +72,10 @@ module.exports = plugin.defineWindow((ctx) => {
   })
   renameEditor.Changed.Connect((text) => {
     dialog.renameText = text || ""
+    changed.Fire()
+  })
+  homeSearchEditor.Changed.Connect((text) => {
+    homeSearch = text || ""
     changed.Fire()
   })
 
@@ -750,66 +756,220 @@ module.exports = plugin.defineWindow((ctx) => {
     return view.Memo("project-groups-sidebar", version, () => buildSidebar(props, data.projects, doc, routedId))
   }
 
-  // ---- Home: grouped projects in the native left projects column -----------------------------
+  // ---- Home: three-pane project browser (groups / projects / sessions) -----------------------
 
   function setHomeTab(tab) {
     homeTab = tab
+    homeProjectKey = ""
+    homeSearch = ""
+    if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
     changed.Fire()
   }
 
-  function toggleHomeUngrouped() {
-    homeUngroupedCollapsed = !homeUngroupedCollapsed
+  function setHomeProject(key) {
+    homeProjectKey = homeProjectKey === key ? "" : key
+    if (homeProjectKey) {
+      homeSearch = ""
+      if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
+    }
     changed.Fire()
   }
 
-  function homeChip(key, label, count, colorToken, active, onPress) {
+  function setHomeSearch(text) {
+    const next = text || ""
+    homeSearch = next
+    if (homeSearchEditor.Text() !== next) homeSearchEditor.SetText(next)
+    changed.Fire()
+  }
+
+  function moveProjectBy(groupId, projectKey, delta) {
+    commit(L.moveProjectInGroup(getDoc(), groupId, projectKey, delta))
+    changed.Fire()
+  }
+
+  function setGroupSortMode(sort) {
+    commit(L.setGroupSort(getDoc(), sort))
+    changed.Fire()
+  }
+
+  function setProjectSortMode(sort) {
+    commit(L.setProjectSort(getDoc(), sort))
+    changed.Fire()
+  }
+
+  function setSessionSortMode(sort) {
+    commit(L.setSessionSort(getDoc(), sort))
+    changed.Fire()
+  }
+
+  function homeFooterRow(key, icon, label, onPress) {
     return ui.row(
+      { key, w: "full", h: 28, gap: 8, align: "center", px: 6, radius: 6, hover: "surface-hover", onPress },
+      [
+        ui.icon(icon, { size: 16, color: "icon-weak" }),
+        ui.text(label, { size: 13, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true }),
+      ],
+    )
+  }
+
+  function homeEmpty(key, icon, title, description, options) {
+    const opts = options || {}
+    return ui.col(
       {
         key,
-        gap: 5,
-        align: "center",
-        px: 8,
-        py: 4,
-        radius: 12,
-        selected: active,
-        hover: active ? undefined : "surface-hover",
-        fill: active ? undefined : "surface-1",
-        maxW: 220,
-        onPress,
+        w: "full",
+        grow: opts.grow === undefined ? 1 : opts.grow,
+        minH: opts.minH === undefined ? 140 : opts.minH,
+        center: true,
+        gap: 8,
+        pad: 18,
       },
       [
-        colorToken ? ui.box({ w: 6, h: 6, radius: 3, fill: colorToken, shrink: false }) : null,
-        ui.text(label, {
-          size: 12,
-          weight: active ? "semibold" : "regular",
-          color: active ? "text-strong" : "text-weak",
-          noWrap: true,
-          truncate: true,
-          maxW: 132,
-        }),
-        ui.text(String(count), { size: 11, color: "text-faint", noWrap: true }),
+        ui.icon(icon, { size: 24, color: "icon-weaker" }),
+        ui.text(title, { size: 14, weight: "semibold", color: "text-base", textAlign: "center" }),
+        ui.text(description, { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 300 }),
+      ],
+    )
+  }
+
+  function sortGroupEntries(entries, mode) {
+    const fixed = entries.filter((entry) => entry.kind !== "group")
+    const groups = entries.filter((entry) => entry.kind === "group")
+    if (mode === "name") {
+      groups.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    } else if (mode === "count") {
+      groups.sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)))
+    }
+    return fixed.concat(groups)
+  }
+
+  function sortProjectList(list, mode, manualOrder) {
+    if (mode === "manual" && Array.isArray(manualOrder)) {
+      const order = {}
+      for (let i = 0; i < manualOrder.length; i++) order[manualOrder[i]] = i
+      return list.slice().sort((a, b) => {
+        const ai = order[a.key] === undefined ? 1e9 : order[a.key]
+        const bi = order[b.key] === undefined ? 1e9 : order[b.key]
+        return ai - bi
+      })
+    }
+    if (mode === "name") {
+      return list.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    }
+    if (mode === "sessions") {
+      return list
+        .slice()
+        .sort((a, b) => (b.sessionCount || 0) - (a.sessionCount || 0) || String(a.name).localeCompare(String(b.name)))
+    }
+    return list.slice().sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1
+      if ((b.lastActive || 0) !== (a.lastActive || 0)) return (b.lastActive || 0) - (a.lastActive || 0)
+      return String(a.name).localeCompare(String(b.name))
+    })
+  }
+
+  function sortSessions(list, mode) {
+    if (mode === "title") {
+      return list.slice().sort((a, b) => String(a.title || "未命名会话").localeCompare(String(b.title || "未命名会话")))
+    }
+    const direction = mode === "oldest" ? 1 : -1
+    return list.slice().sort((a, b) => {
+      const at = a.updated || a.created || 0
+      const bt = b.updated || b.created || 0
+      return (at - bt) * direction
+    })
+  }
+
+  function homeGroupRow(entry, selected, doc, options) {
+    const showArrows = entry.kind === "group" && selected && doc.groupSort === "manual"
+    const opts = options || {}
+    return ui.row(
+      {
+        key: "hp-g-" + entry.id,
+        w: "full",
+        h: 34,
+        gap: 2,
+        align: "center",
+        px: 4,
+        radius: 6,
+        selected,
+        hover: selected ? undefined : "surface-hover",
+        hoverGroup: true,
+        help: entry.name,
+      },
+      [
+        ui.row(
+          {
+            key: "hp-gt-" + entry.id,
+            grow: 1,
+            minW: 0,
+            h: "full",
+            gap: 7,
+            align: "center",
+            onPress: () => setHomeTab(entry.tab),
+          },
+          [
+            entry.colorToken
+              ? ui.box({ w: 8, h: 8, radius: 4, fill: entry.colorToken, shrink: false })
+              : ui.icon(entry.icon, { size: 15, color: selected ? "icon-strong" : "icon-weak" }),
+            ui.text(entry.name, {
+              size: 13,
+              weight: selected ? "semibold" : "regular",
+              color: selected ? "text-strong" : "text-base",
+              noWrap: true,
+              truncate: true,
+              grow: 1,
+              minW: 0,
+            }),
+            ui.text(String(entry.count), { size: 11, color: "text-faint", noWrap: true }),
+          ],
+        ),
+        showArrows
+          ? iconBtn({
+              key: "hp-g-up-" + entry.id,
+              icon: "arrow-up",
+              label: "上移分组 " + entry.name,
+              help: "上移分组",
+              color: "icon-weak",
+              iconSize: 13,
+              size: 22,
+              disabled: opts.index <= 0,
+              onPress: () => moveGroupBy(entry.id, -1),
+            })
+          : null,
+        showArrows
+          ? iconBtn({
+              key: "hp-g-down-" + entry.id,
+              icon: "arrow-down",
+              label: "下移分组 " + entry.name,
+              help: "下移分组",
+              color: "icon-weak",
+              iconSize: 13,
+              size: 22,
+              disabled: opts.index >= opts.total - 1,
+              onPress: () => moveGroupBy(entry.id, 1),
+            })
+          : null,
       ].filter(Boolean),
     )
   }
 
-  function homeProjectRow(project, doc, routedId, server, currentDirKey, flat) {
-    const expanded = !!doc.expandedProjects[project.key]
-    const selected = !!currentDirKey && L.normalizeDir(project.directory) === currentDirKey
+  function homeProjectRow(project, selected, server, options) {
+    const opts = options || {}
     const status = project.waiting
       ? dot("status-warning", "等待处理")
       : project.busy
         ? dot("accent", "正在运行")
         : null
 
-    const top = ui.row(
+    return ui.row(
       {
         key: "hp-p-" + project.key,
         w: "full",
+        h: 34,
         gap: 2,
         align: "center",
-        pl: flat ? 4 : 14,
-        pr: 2,
-        py: 3,
+        px: 4,
         radius: 6,
         selected,
         hover: selected ? undefined : "surface-hover",
@@ -822,12 +982,13 @@ module.exports = plugin.defineWindow((ctx) => {
             key: "hp-pt-" + project.key,
             grow: 1,
             minW: 0,
-            gap: 6,
+            h: "full",
+            gap: 7,
             align: "center",
-            onPress: () => toggleProject(project.key),
+            onPress: () => setHomeProject(project.key),
           },
           [
-            projectAvatar(project, 18),
+            projectAvatar(project, 20),
             ui.text(project.name || "未命名项目", {
               size: 13,
               weight: selected ? "medium" : "regular",
@@ -840,6 +1001,32 @@ module.exports = plugin.defineWindow((ctx) => {
             status,
           ].filter(Boolean),
         ),
+        opts.manual && selected
+          ? iconBtn({
+              key: "hp-proj-up-" + project.key,
+              icon: "arrow-up",
+              label: "上移项目 " + (project.name || ""),
+              help: "上移项目",
+              color: "icon-weak",
+              iconSize: 13,
+              size: 22,
+              disabled: !opts.canUp,
+              onPress: opts.onUp,
+            })
+          : null,
+        opts.manual && selected
+          ? iconBtn({
+              key: "hp-proj-down-" + project.key,
+              icon: "arrow-down",
+              label: "下移项目 " + (project.name || ""),
+              help: "下移项目",
+              color: "icon-weak",
+              iconSize: 13,
+              size: 22,
+              disabled: !opts.canDown,
+              onPress: opts.onDown,
+            })
+          : null,
         project.missing
           ? null
           : iconBtn({
@@ -849,135 +1036,40 @@ module.exports = plugin.defineWindow((ctx) => {
               help: "新建会话",
               color: "icon-weaker",
               iconSize: 14,
+              size: 24,
               onPress: () => openDraft(project, server),
             }),
       ].filter(Boolean),
     )
-
-    if (!expanded) return top
-
-    const children = [
-      ui.row(
-        {
-          key: "hp-new-session-" + project.key,
-          w: "full",
-          gap: 6,
-          align: "center",
-          px: 6,
-          py: 4,
-          radius: 5,
-          hover: "surface-hover",
-          onPress: () => openDraft(project, server),
-        },
-        [
-          ui.icon("plus", { size: 12, color: "accent" }),
-          ui.text("新建会话", { size: 12, color: "accent", noWrap: true }),
-        ],
-      ),
-    ]
-
-    for (const session of project.sessions.slice(0, 6)) {
-      const waiting = L.isWaitingSession(session)
-      const busy = !!session.busy || session.status === "busy"
-      const active = routedId === session.id
-      children.push(
-        ui.row(
-          {
-            key: "hp-s-" + session.id,
-            w: "full",
-            gap: 6,
-            align: "center",
-            px: 6,
-            py: 4,
-            radius: 5,
-            selected: active,
-            hover: active ? undefined : "surface-hover",
-            help: session.title || "未命名会话",
-            onPress: () => openSession(session, server),
-          },
-          [
-            waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
-            ui.text(session.title || "未命名会话", {
-              size: 12,
-              color: active ? "text-strong" : "text-base",
-              noWrap: true,
-              truncate: true,
-              grow: 1,
-              minW: 0,
-            }),
-          ],
-        ),
-      )
-    }
-
-    if (project.sessions.length === 0) {
-      children.push(ui.text("暂无会话", { key: "hp-s-none-" + project.key, size: 11, color: "text-faint", px: 6, py: 2 }))
-    } else if (project.sessions.length > 6) {
-      children.push(
-        ui.text("另有 " + (project.sessions.length - 6) + " 个会话", {
-          key: "hp-s-more-" + project.key,
-          size: 11,
-          color: "text-faint",
-          px: 6,
-          py: 2,
-        }),
-      )
-    }
-
-    return ui.col({ key: "hp-pw-" + project.key, w: "full", gap: 0 }, [
-      top,
-      ui.col({ key: "hp-ps-" + project.key, w: "full", gap: 1, pl: 22, pr: 2, pb: 3 }, children),
-    ])
   }
 
-  function homeGroupSection(group, doc, projects, routedId, server, currentDirKey) {
-    const collapsed = !!doc.collapsedGroups[group.id]
-    const color = L.groupColor(group)
-    const items = group.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
-    const header = ui.row(
+  function homeSessionRow(session, active, server) {
+    const waiting = L.isWaitingSession(session)
+    const busy = !!session.busy || session.status === "busy"
+    return ui.row(
       {
-        key: "hp-g-" + group.id,
+        key: "hp-s-" + session.id,
         w: "full",
-        gap: 6,
+        h: 34,
+        gap: 8,
         align: "center",
-        px: 6,
-        py: 5,
+        px: 8,
         radius: 6,
-        hover: "surface-hover",
-        onPress: () => toggleGroup(group.id),
+        selected: active,
+        hover: active ? undefined : "surface-hover",
+        help: session.title || "未命名会话",
+        onPress: () => openSession(session, server),
       },
       [
-        ui.icon(collapsed ? "chevron-right" : "chevron-down", { size: 13, color: "icon-weak" }),
-        ui.box({ w: 8, h: 8, radius: 4, fill: color, shrink: false }),
-        ui.text(group.name, {
-          size: 12,
-          weight: "semibold",
-          color: "text-base",
+        waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
+        ui.text(session.title || "未命名会话", {
+          size: 13,
+          color: active ? "text-strong" : "text-base",
           noWrap: true,
           truncate: true,
           grow: 1,
           minW: 0,
         }),
-        ui.text(String(items.length), { size: 11, color: "text-faint" }),
-      ],
-    )
-    const rows = collapsed
-      ? []
-      : items.length
-        ? items.map((project) => homeProjectRow(project, doc, routedId, server, currentDirKey, false))
-        : [ui.text("暂无项目，点击管理按钮添加", { key: "hp-ge-" + group.id, size: 11, color: "text-faint", pl: 24, py: 3, wrap: true })]
-    return ui.col({ key: "hp-gw-" + group.id, w: "full", gap: 0 }, [
-      header,
-      ui.col({ key: "hp-gl-" + group.id, w: "full", gap: 0 }, rows),
-    ])
-  }
-
-  function homeFooterRow(key, icon, label, onPress) {
-    return ui.row(
-      { key, w: "full", h: 28, gap: 8, align: "center", px: 6, radius: 6, hover: "surface-hover", onPress },
-      [
-        ui.icon(icon, { size: 16, color: "icon-weak" }),
-        ui.text(label, { size: 13, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true }),
       ],
     )
   }
@@ -996,9 +1088,31 @@ module.exports = plugin.defineWindow((ctx) => {
       homeTab === "all" || homeTab === "ungrouped" || doc.groups.some((group) => group.id === homeTab)
         ? homeTab
         : "all"
-    const currentDirKey = L.normalizeDir(props.directory || "")
+    const activeGroup = effectiveTab !== "all" && effectiveTab !== "ungrouped"
+      ? doc.groups.find((group) => group.id === effectiveTab) || null
+      : null
+    const query = homeSearch.trim()
+    const needle = query.toLowerCase()
 
-    const header = ui.row({ key: "hp-header", w: "full", h: 28, gap: 2, align: "center", pl: 6, pr: 8 }, [
+    // Left: group navigation ------------------------------------------------------------------
+    const rawGroups = [
+      { kind: "all", tab: "all", id: "all", name: "全部", icon: "layers", count: base.length, colorToken: "" },
+      { kind: "ungrouped", tab: "ungrouped", id: "ungrouped", name: "未分组", icon: "folder", count: ungrouped.length, colorToken: "" },
+    ]
+    for (const group of doc.groups) {
+      rawGroups.push({
+        kind: "group",
+        tab: group.id,
+        id: group.id,
+        name: group.name,
+        icon: "folder",
+        count: group.projectKeys.length,
+        colorToken: L.groupColor(group),
+      })
+    }
+    const groupEntries = sortGroupEntries(rawGroups, doc.groupSort)
+
+    const leftHeader = ui.row({ key: "hp-header", w: "full", h: 28, gap: 2, align: "center", pl: 6, pr: 8 }, [
       ui.text("项目", { size: 13, weight: "semibold", color: "text-weak", grow: 1, noWrap: true }),
       iconBtn({
         key: "hp-add-project",
@@ -1020,118 +1134,30 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     ])
 
-    const chips = [
-      homeChip("hp-tab-all", "全部", base.length, "", effectiveTab === "all", () => setHomeTab("all")),
-      homeChip("hp-tab-ungrouped", "未分组", ungrouped.length, "", effectiveTab === "ungrouped", () => setHomeTab("ungrouped")),
-    ]
-    for (const group of doc.groups) {
-      chips.push(
-        homeChip(
-          "hp-tab-" + group.id,
-          group.name,
-          group.projectKeys.length,
-          L.groupColor(group),
-          effectiveTab === group.id,
-          () => setHomeTab(group.id),
-        ),
-      )
-    }
-    const tabs = ui.row({ key: "hp-tabs", w: "full", gap: 4, wrap: true, px: 2 }, chips)
+    const groupSortRow = ui.row({ key: "hp-group-sort-row", w: "full", gap: 6, align: "center", px: 4 }, [
+      ui.text("分组排序", { size: 11, color: "text-faint", grow: 1, noWrap: true }),
+      ui.select({
+        key: "hp-group-sort",
+        value: doc.groupSort,
+        options: [
+          { value: "manual", label: "手动排序" },
+          { value: "name", label: "名称" },
+          { value: "count", label: "项目数" },
+        ],
+        w: 108,
+        onChange: (event) => setGroupSortMode(event.value || "manual"),
+      }),
+    ])
 
-    let rows = []
-    if (effectiveTab === "all") {
-      if (!doc.groups.length) {
-        rows = base.length
-          ? base.map((project) => homeProjectRow(project, doc, routedId, server, currentDirKey, true))
-          : [ui.text("还没有项目", { key: "hp-empty-all", size: 12, color: "text-faint", px: 6, py: 12 })]
-      } else {
-        for (const group of doc.groups) {
-          rows.push(homeGroupSection(group, doc, projects, routedId, server, currentDirKey))
-        }
-        const preview = ungrouped.slice(0, 24)
-        const ungroupedRows = []
-        if (!homeUngroupedCollapsed) {
-          if (ungrouped.length) {
-            for (const project of preview) {
-              ungroupedRows.push(homeProjectRow(project, doc, routedId, server, currentDirKey, true))
-            }
-            if (ungrouped.length > preview.length) {
-              ungroupedRows.push(
-                ui.text("还有 " + (ungrouped.length - preview.length) + " 个未分组项目，点击上方“未分组”查看全部", {
-                  key: "hp-ungrouped-more",
-                  size: 11,
-                  color: "text-faint",
-                  px: 6,
-                  py: 4,
-                  wrap: true,
-                }),
-              )
-            }
-          } else {
-            ungroupedRows.push(
-              ui.text("所有当前项目都已分组", {
-                key: "hp-ungrouped-done",
-                size: 11,
-                color: "text-faint",
-                pl: 24,
-                py: 3,
-              }),
-            )
-          }
-        }
-        rows.push(
-          ui.col({ key: "hp-ungrouped-section", w: "full", gap: 0 }, [
-            ui.row(
-              {
-                key: "hp-ungrouped-head",
-                w: "full",
-                gap: 6,
-                align: "center",
-                px: 6,
-                py: 5,
-                radius: 6,
-                hover: "surface-hover",
-                onPress: toggleHomeUngrouped,
-              },
-              [
-                ui.icon(homeUngroupedCollapsed ? "chevron-right" : "chevron-down", { size: 13, color: "icon-weak" }),
-                ui.icon("folder", { size: 14, color: "icon-weak" }),
-                ui.text("未分组", { size: 12, weight: "semibold", color: "text-base", grow: 1, minW: 0, noWrap: true, truncate: true }),
-                ungrouped.length === 0 ? ui.icon("circle-check", { size: 13, color: "status-success" }) : null,
-                ui.text(String(ungrouped.length), { size: 11, color: "text-faint" }),
-              ].filter(Boolean),
-            ),
-            ui.col({ key: "hp-ungrouped-rows", w: "full", gap: 0 }, ungroupedRows),
-          ]),
-        )
-      }
-    } else if (effectiveTab === "ungrouped") {
-      rows = ungrouped.length
-        ? ungrouped.map((project) => homeProjectRow(project, doc, routedId, server, currentDirKey, true))
-        : [
-            ui.col({ key: "hp-empty-ungrouped", w: "full", gap: 6, center: true, py: 24 }, [
-              ui.icon("circle-check", { size: 20, color: "status-success" }),
-              ui.text("没有未分组项目", { size: 12, weight: "semibold", color: "text-base" }),
-              ui.text("当前项目都已加入分组。", { size: 11, color: "text-weak", textAlign: "center", wrap: true }),
-            ]),
-          ]
-    } else {
-      const group = doc.groups.find((item) => item.id === effectiveTab)
-      const items = group ? group.projectKeys.map((key) => projects[key] || L.placeholderProject(key)) : []
-      rows = items.length
-        ? items.map((project) => homeProjectRow(project, doc, routedId, server, currentDirKey, true))
-        : [
-            ui.col({ key: "hp-empty-group", w: "full", gap: 6, center: true, py: 24 }, [
-              ui.icon("folder-plus", { size: 20, color: "icon-weaker" }),
-              ui.text("这个分组还没有项目", { size: 12, weight: "semibold", color: "text-base" }),
-              ui.text("点击上方滑杆按钮添加项目。", { size: 11, color: "text-weak", textAlign: "center", wrap: true }),
-            ]),
-          ]
-    }
+    const groupRows = groupEntries.map((entry) =>
+      homeGroupRow(entry, effectiveTab === entry.tab, doc, {
+        index: doc.groups.findIndex((group) => group.id === entry.id),
+        total: doc.groups.length,
+      }),
+    )
+    const groupList = ui.col({ key: "hp-groups-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, groupRows)
 
-    const list = ui.col({ key: "hp-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, rows)
-
-    const footer = ui.col({ key: "hp-footer", w: "full", gap: 1, px: 2, pt: 6 }, [
+    const footer = ui.col({ key: "hp-footer", w: "full", gap: 1, px: 2, pt: 4 }, [
       homeFooterRow("hp-footer-automations", "clock", "自动化", () => {
         if (!Commands.Run("automations.open")) Commands.Run("automations.toggle")
       }),
@@ -1139,22 +1165,211 @@ module.exports = plugin.defineWindow((ctx) => {
       homeFooterRow("hp-footer-help", "help", "帮助", () => System.OpenExternal("https://opencode.ai/desktop-feedback")),
     ])
 
-    const panelH = Math.max(360, height - 109)
+    const leftCol = ui.col({ key: "hp-left", w: 256, h: "full", shrink: false, gap: 8, pt: 56, pb: 0 }, [
+      leftHeader,
+      groupSortRow,
+      groupList,
+      footer,
+    ])
+
+    // Middle: all projects in the selected group ----------------------------------------------
+    let scopeProjects
+    if (effectiveTab === "all") scopeProjects = base
+    else if (effectiveTab === "ungrouped") scopeProjects = ungrouped
+    else if (activeGroup) scopeProjects = activeGroup.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
+    else scopeProjects = []
+
+    let visibleProjects = query ? L.searchProjects(scopeProjects, query) : scopeProjects.slice()
+    const canManualProjects = !!activeGroup
+    const effectiveProjectSort =
+      doc.projectSort === "manual" && !canManualProjects ? "recent" : doc.projectSort
+    visibleProjects = sortProjectList(visibleProjects, effectiveProjectSort, activeGroup ? activeGroup.projectKeys : null)
+
+    const selectedProject = homeProjectKey ? projects[homeProjectKey] || null : null
+    const projectSortOptions = []
+    if (canManualProjects) projectSortOptions.push({ value: "manual", label: "手动排序" })
+    projectSortOptions.push(
+      { value: "recent", label: "最近活跃" },
+      { value: "name", label: "名称" },
+      { value: "sessions", label: "会话数" },
+    )
+
+    const scopeLabel =
+      effectiveTab === "all"
+        ? "范围：全部"
+        : effectiveTab === "ungrouped"
+          ? "范围：未分组"
+          : "分组：" + (activeGroup ? activeGroup.name : "")
+
+    const middleHeader = ui.col({ key: "hp-middle-header", w: "full", gap: 6, pb: 2 }, [
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.text("所有项目", { size: 14, weight: "semibold", color: "text-strong", grow: 1, minW: 0, noWrap: true }),
+        ui.badge({ text: String(visibleProjects.length), variant: "subtle" }),
+      ]),
+      ui.row({ w: "full", gap: 6, align: "center" }, [
+        ui.text(scopeLabel, { size: 11, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true }),
+        ui.text("排序", { size: 11, color: "text-faint", noWrap: true }),
+        ui.select({
+          key: "hp-project-sort",
+          value: effectiveProjectSort,
+          options: projectSortOptions,
+          w: 108,
+          onChange: (event) => setProjectSortMode(event.value || "recent"),
+        }),
+      ]),
+    ])
+
+    const manualOrder = activeGroup ? activeGroup.projectKeys : []
+    const projectRows = visibleProjects.map((project) => {
+      const index = manualOrder.indexOf(project.key)
+      return homeProjectRow(project, homeProjectKey === project.key, server, {
+        manual: canManualProjects && effectiveProjectSort === "manual",
+        canUp: index > 0,
+        canDown: index >= 0 && index < manualOrder.length - 1,
+        onUp: () => moveProjectBy(activeGroup.id, project.key, -1),
+        onDown: () => moveProjectBy(activeGroup.id, project.key, 1),
+      })
+    })
+
+    const middleList = projectRows.length
+      ? ui.col({ key: "hp-projects-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, projectRows)
+      : homeEmpty(
+          "hp-empty-projects",
+          query ? "search" : "folder-plus",
+          query ? "没有匹配的项目" : "这个分组还没有项目",
+          query ? "换个关键词试试。" : "点击左侧“项目”标题旁的滑杆按钮，把项目加入这个分组。",
+          { grow: 1 },
+        )
+
+    const middleCol = ui.col({ key: "hp-middle", w: 300, h: "full", shrink: false, gap: 8, pr: 12 }, [
+      middleHeader,
+      middleList,
+    ])
+
+    // Right: every session of the selected project ---------------------------------------------
+    let rightInner
+    if (!selectedProject) {
+      rightInner = homeEmpty(
+        "hp-sessions-empty",
+        "layers",
+        "选择项目的所有对话",
+        "在中间选择一个项目，这里会列出它的全部会话。",
+        { grow: 1 },
+      )
+    } else {
+      let sessions = selectedProject.sessions.slice()
+      if (needle) {
+        sessions = sessions.filter((session) => String(session.title || "未命名会话").toLowerCase().includes(needle))
+      }
+      sessions = sortSessions(sessions, doc.sessionSort)
+
+      const rightHeader = ui.col({ key: "hp-right-header", w: "full", gap: 6, pb: 2 }, [
+        ui.row({ w: "full", gap: 8, align: "center" }, [
+          projectAvatar(selectedProject, 24),
+          ui.col({ grow: 1, minW: 0, gap: 1 }, [
+            ui.text(selectedProject.name || "未命名项目", {
+              size: 14,
+              weight: "semibold",
+              color: "text-strong",
+              noWrap: true,
+              truncate: true,
+            }),
+            ui.text(selectedProject.directory || selectedProject.key, {
+              size: 11,
+              color: "text-weak",
+              noWrap: true,
+              truncate: true,
+            }),
+          ]),
+          ui.badge({ text: String(sessions.length), variant: "subtle" }),
+        ]),
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.text("排序", { size: 11, color: "text-faint", noWrap: true }),
+          ui.select({
+            key: "hp-session-sort",
+            value: doc.sessionSort,
+            options: [
+              { value: "recent", label: "最近更新" },
+              { value: "oldest", label: "最早" },
+              { value: "title", label: "标题" },
+            ],
+            w: 104,
+            onChange: (event) => setSessionSortMode(event.value || "recent"),
+          }),
+          ui.box({ grow: 1 }),
+          ui.button({
+            key: "hp-session-new",
+            text: "新建会话",
+            icon: "plus",
+            size: "small",
+            variant: "outline",
+            onPress: () => openDraft(selectedProject, server),
+          }),
+        ]),
+      ])
+
+      const sessionRows = sessions.map((session) => homeSessionRow(session, routedId === session.id, server))
+      const sessionList = sessionRows.length
+        ? ui.col({ key: "hp-sessions-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, sessionRows)
+        : homeEmpty(
+            "hp-sessions-none",
+            query ? "search" : "layers",
+            query ? "没有匹配的会话" : "这个项目还没有会话",
+            query ? "换个关键词试试。" : "点击“新建会话”开始对话。",
+            { grow: 1 },
+          )
+
+      rightInner = ui.col({ key: "hp-right-inner", w: "full", grow: 1, minH: 0, gap: 8 }, [rightHeader, sessionList])
+    }
+
+    const searchRow = ui.row({ key: "hp-search-row", w: "full", h: 36, gap: 6, align: "center" }, [
+      ui.field({
+        key: "hp-search",
+        editor: homeSearchEditor,
+        placeholder: "搜索项目或会话…",
+        grow: 1,
+        minW: 0,
+        h: 36,
+        onSubmit: () => {},
+      }),
+      homeSearch
+        ? iconBtn({
+            key: "hp-search-clear",
+            icon: "x",
+            label: "清空搜索",
+            help: "清空搜索",
+            color: "icon-weak",
+            iconSize: 14,
+            size: 26,
+            onPress: () => setHomeSearch(""),
+          })
+        : null,
+    ].filter(Boolean))
+
+    const rightArea = ui.col({ key: "hp-right-area", w: 720, h: "full", shrink: false, gap: 12, pt: 48 }, [
+      searchRow,
+      ui.row({ key: "hp-columns", w: "full", grow: 1, minH: 0, gap: 0 }, [
+        middleCol,
+        ui.divider({ vertical: true, h: "full" }),
+        ui.col({ key: "hp-right-col", grow: 1, minW: 0, h: "full", gap: 8, pl: 12 }, [rightInner]),
+      ]),
+    ])
+
+    const panelH = Math.max(420, height - 53)
     const left = Math.max(16, Math.round((width - 1056) / 2) + 24)
 
     return ui.col(
       {
         key: "hp-panel",
-        w: 256,
+        w: 1008,
         h: panelH,
-        pin: { left, top: 101 },
+        pin: { left, top: 45 },
         fill: "bg-base",
-        pt: 52,
         pb: 22,
-        gap: 8,
+        gap: 0,
         onPress: () => {},
       },
-      [header, tabs, list, footer],
+      [ui.row({ key: "hp-layout", w: "full", grow: 1, minH: 0, gap: 32 }, [leftCol, rightArea])],
     )
   }
 
@@ -1178,7 +1393,8 @@ module.exports = plugin.defineWindow((ctx) => {
       data.sessions.length,
       routedId,
       homeTab,
-      homeUngroupedCollapsed ? 1 : 0,
+      homeProjectKey,
+      homeSearch,
       sidebarRenderedOnRoute ? 1 : 0,
       Math.round(width),
       Math.round(height),
@@ -1188,6 +1404,7 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
+  // ---- manager dialog -----------------------------------------------------
   // ---- manager dialog -----------------------------------------------------
 
   function navItem(key, viewId, icon, label, count, colorToken, activeView) {

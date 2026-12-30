@@ -12,6 +12,10 @@ const COLORS = [
 
 const COLOR_TOKENS = COLORS.map((c) => c.token)
 
+const GROUP_SORTS = ["manual", "name", "count"]
+const PROJECT_SORTS = ["manual", "recent", "name", "sessions"]
+const SESSION_SORTS = ["recent", "oldest", "title"]
+
 function emptyDoc() {
   return {
     version: 1,
@@ -19,6 +23,9 @@ function emptyDoc() {
     collapsedGroups: {},
     expandedProjects: {},
     sectionCollapsed: false,
+    groupSort: "manual",
+    projectSort: "recent",
+    sessionSort: "recent",
   }
 }
 
@@ -38,6 +45,9 @@ function cloneDoc(doc) {
     collapsedGroups: { ...doc.collapsedGroups },
     expandedProjects: { ...doc.expandedProjects },
     sectionCollapsed: !!doc.sectionCollapsed,
+    groupSort: doc.groupSort,
+    projectSort: doc.projectSort,
+    sessionSort: doc.sessionSort,
   }
 }
 
@@ -89,6 +99,9 @@ function normalizeDoc(raw) {
     }
   }
   doc.sectionCollapsed = !!raw.sectionCollapsed
+  doc.groupSort = GROUP_SORTS.includes(raw.groupSort) ? raw.groupSort : "manual"
+  doc.projectSort = PROJECT_SORTS.includes(raw.projectSort) ? raw.projectSort : "recent"
+  doc.sessionSort = SESSION_SORTS.includes(raw.sessionSort) ? raw.sessionSort : "recent"
   return doc
 }
 
@@ -343,6 +356,37 @@ function moveGroup(doc, groupId, delta) {
   return next
 }
 
+function moveProjectInGroup(doc, groupId, projectKey, delta) {
+  const next = cloneDoc(doc)
+  const group = next.groups.find((item) => item.id === groupId)
+  if (!group) return next
+  const index = group.projectKeys.indexOf(projectKey)
+  if (index < 0) return next
+  const target = index + delta
+  if (target < 0 || target >= group.projectKeys.length) return next
+  const [key] = group.projectKeys.splice(index, 1)
+  group.projectKeys.splice(target, 0, key)
+  return next
+}
+
+function setGroupSort(doc, sort) {
+  const next = cloneDoc(doc)
+  next.groupSort = GROUP_SORTS.includes(sort) ? sort : "manual"
+  return next
+}
+
+function setProjectSort(doc, sort) {
+  const next = cloneDoc(doc)
+  next.projectSort = PROJECT_SORTS.includes(sort) ? sort : "recent"
+  return next
+}
+
+function setSessionSort(doc, sort) {
+  const next = cloneDoc(doc)
+  next.sessionSort = SESSION_SORTS.includes(sort) ? sort : "recent"
+  return next
+}
+
 function toggleGroupCollapsed(doc, groupId) {
   const next = cloneDoc(doc)
   if (next.collapsedGroups[groupId]) delete next.collapsedGroups[groupId]
@@ -401,6 +445,9 @@ function candidateProjects(projects, doc, groupId, query, inactiveLimit) {
 module.exports = {
   COLORS,
   COLOR_TOKENS,
+  GROUP_SORTS,
+  PROJECT_SORTS,
+  SESSION_SORTS,
   emptyDoc,
   normalizeDoc,
   normalizeDir,
@@ -420,6 +467,10 @@ module.exports = {
   renameGroup,
   setGroupColor,
   moveGroup,
+  moveProjectInGroup,
+  setGroupSort,
+  setProjectSort,
+  setSessionSort,
   toggleGroupCollapsed,
   setProjectExpanded,
   setSectionCollapsed,
