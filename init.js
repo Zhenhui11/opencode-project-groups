@@ -54,7 +54,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let docCache = { version: -1, doc: L.emptyDoc() }
   let homeTab = "all"
   let homeProjectKey = ""
-  let homeSearch = ""
+  let searchQuery = ""
   // Set by the sidebar slot during a render pass. On Home, the overlay replaces the native
   // projects column only when the navigation sidebar is not mounted (top-tabs layout or a
   // collapsed sidebar); a mounted sidebar already shows the groups itself.
@@ -75,7 +75,7 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
   })
   homeSearchEditor.Changed.Connect((text) => {
-    homeSearch = text || ""
+    searchQuery = text || ""
     changed.Fire()
   })
 
@@ -761,25 +761,43 @@ module.exports = plugin.defineWindow((ctx) => {
   function setHomeTab(tab) {
     homeTab = tab
     homeProjectKey = ""
-    homeSearch = ""
-    if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
     changed.Fire()
   }
 
   function setHomeProject(key) {
     homeProjectKey = homeProjectKey === key ? "" : key
-    if (homeProjectKey) {
-      homeSearch = ""
-      if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
-    }
     changed.Fire()
   }
 
-  function setHomeSearch(text) {
+  function setSearchQuery(text) {
     const next = text || ""
-    homeSearch = next
+    searchQuery = next
     if (homeSearchEditor.Text() !== next) homeSearchEditor.SetText(next)
     changed.Fire()
+  }
+
+  function openSearch() {
+    searchQuery = ""
+    if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
+    changed.Fire()
+    Dialog.Open("search")
+    focusEditor(homeSearchEditor)
+  }
+
+  function chooseSearchProject(project) {
+    if (!project) return
+    Dialog.Close()
+    homeTab = "all"
+    homeProjectKey = project.key
+    searchQuery = ""
+    if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
+    changed.Fire()
+  }
+
+  function chooseSearchSession(session, server) {
+    if (!session) return
+    Dialog.Close()
+    openSession(session, server)
   }
 
   function moveProjectBy(groupId, projectKey, delta) {
@@ -1043,33 +1061,47 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
-  function homeSessionRow(session, active, server) {
+  function sortSessionEntries(entries, mode) {
+    const order = {}
+    sortSessions(entries.map((entry) => entry.session), mode).forEach((session, index) => {
+      order[session.id] = index
+    })
+    return entries.slice().sort((a, b) => (order[a.session.id] || 0) - (order[b.session.id] || 0))
+  }
+
+  function homeSessionRow(session, active, server, projectLabel, showProject) {
     const waiting = L.isWaitingSession(session)
     const busy = !!session.busy || session.status === "busy"
+    const title = ui.text(session.title || "未命名会话", {
+      size: 13,
+      color: active ? "text-strong" : "text-base",
+      noWrap: true,
+      truncate: true,
+      grow: 1,
+      minW: 0,
+    })
     return ui.row(
       {
         key: "hp-s-" + session.id,
         w: "full",
-        h: 34,
+        h: showProject ? 46 : 34,
         gap: 8,
         align: "center",
         px: 8,
         radius: 6,
         selected: active,
         hover: active ? undefined : "surface-hover",
-        help: session.title || "未命名会话",
+        help: (projectLabel ? projectLabel + " · " : "") + (session.title || "未命名会话"),
         onPress: () => openSession(session, server),
       },
       [
         waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
-        ui.text(session.title || "未命名会话", {
-          size: 13,
-          color: active ? "text-strong" : "text-base",
-          noWrap: true,
-          truncate: true,
-          grow: 1,
-          minW: 0,
-        }),
+        showProject && projectLabel
+          ? ui.col({ grow: 1, minW: 0, gap: 1 }, [
+              title,
+              ui.text(projectLabel, { size: 11, color: "text-weak", noWrap: true, truncate: true }),
+            ])
+          : title,
       ],
     )
   }
@@ -1091,8 +1123,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const activeGroup = effectiveTab !== "all" && effectiveTab !== "ungrouped"
       ? doc.groups.find((group) => group.id === effectiveTab) || null
       : null
-    const query = homeSearch.trim()
-    const needle = query.toLowerCase()
 
     // Left: group navigation ------------------------------------------------------------------
     const rawGroups = [
@@ -1179,11 +1209,9 @@ module.exports = plugin.defineWindow((ctx) => {
     else if (activeGroup) scopeProjects = activeGroup.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
     else scopeProjects = []
 
-    let visibleProjects = query ? L.searchProjects(scopeProjects, query) : scopeProjects.slice()
     const canManualProjects = !!activeGroup
-    const effectiveProjectSort =
-      doc.projectSort === "manual" && !canManualProjects ? "recent" : doc.projectSort
-    visibleProjects = sortProjectList(visibleProjects, effectiveProjectSort, activeGroup ? activeGroup.projectKeys : null)
+    const effectiveProjectSort = doc.projectSort === "manual" && !canManualProjects ? "recent" : doc.projectSort
+    const visibleProjects = sortProjectList(scopeProjects.slice(), effectiveProjectSort, activeGroup ? activeGroup.projectKeys : null)
 
     const selectedProject = homeProjectKey ? projects[homeProjectKey] || null : null
     const projectSortOptions = []
@@ -1235,9 +1263,9 @@ module.exports = plugin.defineWindow((ctx) => {
       ? ui.col({ key: "hp-projects-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, projectRows)
       : homeEmpty(
           "hp-empty-projects",
-          query ? "search" : "folder-plus",
-          query ? "没有匹配的项目" : "这个分组还没有项目",
-          query ? "换个关键词试试。" : "点击左侧“项目”标题旁的滑杆按钮，把项目加入这个分组。",
+          "folder-plus",
+          "这个分组还没有项目",
+          "点击左侧“项目”标题旁的滑杆按钮，把项目加入这个分组。",
           { grow: 1 },
         )
 
@@ -1253,16 +1281,11 @@ module.exports = plugin.defineWindow((ctx) => {
         "hp-sessions-empty",
         "layers",
         "选择项目的所有对话",
-        "在中间选择一个项目，这里会列出它的全部会话。",
+        "在中间选择一个项目，这里会列出它的全部会话；点击顶部搜索框可搜索全部项目与对话。",
         { grow: 1 },
       )
     } else {
-      let sessions = selectedProject.sessions.slice()
-      if (needle) {
-        sessions = sessions.filter((session) => String(session.title || "未命名会话").toLowerCase().includes(needle))
-      }
-      sessions = sortSessions(sessions, doc.sessionSort)
-
+      const sessions = sortSessions(selectedProject.sessions.slice(), doc.sessionSort)
       const rightHeader = ui.col({ key: "hp-right-header", w: "full", gap: 6, pb: 2 }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           projectAvatar(selectedProject, 24),
@@ -1308,43 +1331,43 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       ])
 
-      const sessionRows = sessions.map((session) => homeSessionRow(session, routedId === session.id, server))
+      const sessionRows = sessions.map((session) => homeSessionRow(session, routedId === session.id, server, "", false))
       const sessionList = sessionRows.length
         ? ui.col({ key: "hp-sessions-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, sessionRows)
         : homeEmpty(
             "hp-sessions-none",
-            query ? "search" : "layers",
-            query ? "没有匹配的会话" : "这个项目还没有会话",
-            query ? "换个关键词试试。" : "点击“新建会话”开始对话。",
+            "layers",
+            "这个项目还没有会话",
+            "点击“新建会话”开始对话。",
             { grow: 1 },
           )
 
       rightInner = ui.col({ key: "hp-right-inner", w: "full", grow: 1, minH: 0, gap: 8 }, [rightHeader, sessionList])
     }
 
-    const searchRow = ui.row({ key: "hp-search-row", w: "full", h: 36, gap: 6, align: "center" }, [
-      ui.field({
-        key: "hp-search",
-        editor: homeSearchEditor,
-        placeholder: "搜索项目或会话…",
-        grow: 1,
-        minW: 0,
+    const searchRow = ui.row(
+      {
+        key: "hp-search-open",
+        w: "full",
         h: 36,
-        onSubmit: () => {},
-      }),
-      homeSearch
-        ? iconBtn({
-            key: "hp-search-clear",
-            icon: "x",
-            label: "清空搜索",
-            help: "清空搜索",
-            color: "icon-weak",
-            iconSize: 14,
-            size: 26,
-            onPress: () => setHomeSearch(""),
-          })
-        : null,
-    ].filter(Boolean))
+        gap: 8,
+        align: "center",
+        px: 10,
+        radius: 8,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        hover: "surface-hover",
+        cursor: "pointer",
+        label: "搜索项目或对话",
+        help: "搜索项目或对话",
+        onPress: () => openSearch(),
+      },
+      [
+        ui.icon("search", { size: 16, color: "icon-weak" }),
+        ui.text("搜索项目或对话…", { size: 13, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true }),
+      ],
+    )
 
     const rightArea = ui.col({ key: "hp-right-area", w: 720, h: "full", shrink: false, gap: 12, pt: 48 }, [
       searchRow,
@@ -1394,7 +1417,6 @@ module.exports = plugin.defineWindow((ctx) => {
       routedId,
       homeTab,
       homeProjectKey,
-      homeSearch,
       sidebarRenderedOnRoute ? 1 : 0,
       Math.round(width),
       Math.round(height),
@@ -1404,7 +1426,267 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
-  // ---- manager dialog -----------------------------------------------------
+  // ---- search dialog: projects and conversations across the whole Home scope ----------------
+
+  function searchProjectRow(project, doc, groupName) {
+    return ui.row(
+      {
+        key: "hp-sr-project-" + project.key,
+        w: "full",
+        h: 46,
+        gap: 9,
+        align: "center",
+        px: 8,
+        radius: 7,
+        hover: "surface-hover",
+        help: project.directory || project.key,
+        onPress: () => chooseSearchProject(project),
+      },
+      [
+        projectAvatar(project, 24),
+        ui.col({ grow: 1, minW: 0, gap: 1 }, [
+          ui.row({ w: "full", gap: 6, align: "center", minW: 0 }, [
+            ui.text(project.name || "未命名项目", {
+              size: 13,
+              weight: "medium",
+              color: project.missing ? "text-faint" : "text-base",
+              noWrap: true,
+              truncate: true,
+              grow: 1,
+              minW: 0,
+            }),
+            groupName ? ui.badge({ text: groupName, variant: "subtle", maxW: 120 }) : null,
+          ].filter(Boolean)),
+          ui.text(project.directory || project.key, { size: 11, color: "text-weak", noWrap: true, truncate: true }),
+        ]),
+      ],
+    )
+  }
+
+  function searchSessionRow(entry, active, server) {
+    const session = entry.session
+    const waiting = L.isWaitingSession(session)
+    const busy = !!session.busy || session.status === "busy"
+    return ui.row(
+      {
+        key: "hp-sr-session-" + session.id,
+        w: "full",
+        h: 46,
+        gap: 8,
+        align: "center",
+        px: 8,
+        radius: 7,
+        selected: active,
+        hover: active ? undefined : "surface-hover",
+        help: (entry.project.name || entry.project.key) + " · " + (session.title || "未命名会话"),
+        onPress: () => chooseSearchSession(session, server),
+      },
+      [
+        waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
+        ui.col({ grow: 1, minW: 0, gap: 1 }, [
+          ui.text(session.title || "未命名会话", {
+            size: 13,
+            color: active ? "text-strong" : "text-base",
+            noWrap: true,
+            truncate: true,
+          }),
+          ui.row({ w: "full", gap: 5, align: "center", minW: 0 }, [
+            projectAvatar(entry.project, 14),
+            ui.text(entry.project.name || entry.project.key, {
+              size: 11,
+              color: "text-weak",
+              noWrap: true,
+              truncate: true,
+              grow: 1,
+              minW: 0,
+            }),
+          ]),
+        ]),
+      ],
+    )
+  }
+
+  function buildSearchDialog(projects, doc, routedId, server) {
+    const allProjects = L.sortedProjects(projects)
+    const groupedKeys = {}
+    for (const group of doc.groups) {
+      for (const key of group.projectKeys) groupedKeys[key] = true
+    }
+    const base = allProjects.filter((project) => project.active || groupedKeys[project.key])
+    const query = searchQuery.trim()
+    const needle = query.toLowerCase()
+
+    const matchedProjects = query
+      ? L.searchProjects(base, query)
+      : base.slice()
+    matchedProjects.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1
+      if ((b.lastActive || 0) !== (a.lastActive || 0)) return (b.lastActive || 0) - (a.lastActive || 0)
+      return String(a.name).localeCompare(String(b.name))
+    })
+
+    const matchedSessions = []
+    if (needle) {
+      for (const project of base) {
+        const projectHaystack = (
+          String(project.name || "") +
+          "\n" +
+          String(project.directory || project.key || "")
+        ).toLowerCase()
+        for (const session of project.sessions || []) {
+          const title = String(session.title || "未命名会话").toLowerCase()
+          if (title.includes(needle) || projectHaystack.includes(needle)) matchedSessions.push({ session, project })
+        }
+      }
+    }
+    const sortedSessions = sortSessionEntries(matchedSessions, doc.sessionSort)
+
+    const searchRow = ui.row({ key: "hp-sd-search-row", w: "full", h: 38, gap: 6, align: "center" }, [
+      ui.icon("search", { size: 17, color: "icon-weak" }),
+      ui.field({
+        key: "hp-sd-search",
+        editor: homeSearchEditor,
+        placeholder: "搜索项目名称、路径或对话标题…",
+        grow: 1,
+        minW: 0,
+        h: 36,
+        onSubmit: () => {},
+      }),
+      searchQuery
+        ? iconBtn({
+            key: "hp-sd-clear",
+            icon: "x",
+            label: "清空搜索",
+            help: "清空搜索",
+            color: "icon-weak",
+            iconSize: 14,
+            size: 26,
+            onPress: () => {
+              setSearchQuery("")
+              focusEditor(homeSearchEditor)
+            },
+          })
+        : null,
+    ].filter(Boolean))
+
+    const meta = ui.row({ key: "hp-sd-meta", w: "full", gap: 8, align: "center", px: 2 }, [
+      ui.text(
+        needle
+          ? "搜索“" + query + "” · 找到 " + matchedProjects.length + " 个项目、" + sortedSessions.length + " 条对话"
+          : "范围：全部当前项目（含已分组项目）",
+        { size: 11, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true },
+      ),
+      ui.text("点击项目查看对话，点击对话直接打开", { size: 11, color: "text-faint", noWrap: true }),
+    ])
+
+    const projectRows = matchedProjects.map((project) => {
+      const group = L.groupOf(doc, project.key)
+      return searchProjectRow(project, doc, group ? group.name : "")
+    })
+    const projectList = projectRows.length
+      ? ui.col({ key: "hp-sd-projects", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, projectRows)
+      : homeEmpty(
+          "hp-sd-projects-empty",
+          "search",
+          "没有匹配的项目",
+          "换个关键词试试，或清空搜索查看全部当前项目。",
+          { grow: 1 },
+        )
+
+    let sessionList
+    if (!needle) {
+      sessionList = homeEmpty(
+        "hp-sd-sessions-idle",
+        "search",
+        "输入关键词搜索对话",
+        "可以搜索对话标题、项目名称或项目路径。",
+        { grow: 1 },
+      )
+    } else if (sortedSessions.length) {
+      sessionList = ui.col(
+        { key: "hp-sd-sessions", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 },
+        sortedSessions.map((entry) =>
+          searchSessionRow(entry, routedId === entry.session.id, server),
+        ),
+      )
+    } else {
+      sessionList = homeEmpty(
+        "hp-sd-sessions-empty",
+        "search",
+        "没有匹配的对话",
+        "换个关键词试试，例如项目名或对话标题的一部分。",
+        { grow: 1 },
+      )
+    }
+
+    const leftHeader = ui.row({ key: "hp-sd-left-header", w: "full", h: 28, gap: 6, align: "center", px: 6 }, [
+      ui.text("项目", { size: 12, weight: "semibold", color: "text-weak", grow: 1 }),
+      ui.badge({ text: String(matchedProjects.length), variant: "subtle" }),
+    ])
+    const rightHeader = ui.row({ key: "hp-sd-right-header", w: "full", h: 28, gap: 6, align: "center", px: 6 }, [
+      ui.text("对话", { size: 12, weight: "semibold", color: "text-weak", grow: 1 }),
+      ui.badge({ text: String(sortedSessions.length), variant: "subtle" }),
+    ])
+
+    return ui.frame(
+      {
+        direction: "col",
+        w: "full",
+        h: "full",
+        gap: 8,
+        pad: 12,
+        radius: 10,
+        fill: "bg-base",
+        border: "border-weak",
+        borderWidth: 1,
+      },
+      [
+        ui.col({ key: "hp-sd-head", w: "full", gap: 8 }, [
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.icon("search", { size: 18, color: "icon-strong" }),
+            ui.text("搜索项目与对话", { size: 16, weight: "semibold", color: "text-strong", grow: 1 }),
+            ui.button({
+              key: "hp-sd-close",
+              text: "关闭",
+              size: "small",
+              variant: "ghost",
+              onPress: () => Dialog.Close(),
+            }),
+          ]),
+          searchRow,
+          meta,
+        ]),
+        ui.divider({ key: "hp-sd-head-divider" }),
+        ui.row({ key: "hp-sd-columns", w: "full", grow: 1, minH: 0, gap: 0 }, [
+          ui.col({ key: "hp-sd-left", w: 320, h: "full", shrink: false, gap: 4, pr: 10 }, [leftHeader, projectList]),
+          ui.divider({ vertical: true, h: "full" }),
+          ui.col({ key: "hp-sd-right", grow: 1, minW: 0, h: "full", gap: 4, pl: 12 }, [rightHeader, sessionList]),
+        ]),
+      ],
+    )
+  }
+
+  function renderSearchDialog(view) {
+    const server = currentServerKey()
+    const data = projectData(server)
+    const doc = getDoc()
+    const routed = Sessions.Routed()
+    const routedId = routed ? routed.id : ""
+    const version = [
+      changed.Version(),
+      docStore.Version(),
+      data.catalog.generation,
+      data.catalog.status,
+      server || "",
+      data.sessions.length,
+      routedId,
+      searchQuery,
+    ].join("|")
+    return view.Memo("project-groups-search-dialog", version, () =>
+      buildSearchDialog(data.projects, doc, routedId, server),
+    )
+  }
+
   // ---- manager dialog -----------------------------------------------------
 
   function navItem(key, viewId, icon, label, count, colorToken, activeView) {
@@ -2121,5 +2403,12 @@ module.exports = plugin.defineWindow((ctx) => {
     title: "项目分组管理",
     size: "x-large",
     render: renderManager,
+  })
+
+  ctx.AddDialog({
+    id: "search",
+    title: "搜索项目与对话",
+    size: "x-large",
+    render: renderSearchDialog,
   })
 })
