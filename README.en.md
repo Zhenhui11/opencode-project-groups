@@ -34,7 +34,7 @@
 - **Local auto-save**
   - Groups, sort modes, collapsed state, and expanded projects are stored in OpenCode plugin storage (`Store.Value("doc")`; `plugin.toml` declares `[[stores]] name = "doc"`) and survive restarts.
 - **Always-available entry points**
-  - The sliders button at the end of the titlebar, the sliders button beside “Projects” on Home, and the “Manage Project Groups” command in the command palette.
+  - The sliders button at the end of the titlebar, the sliders button beside “Projects” on Home, the top search bar on Home, and the “Manage Project Groups” / “Search Projects & Conversations” commands in the command palette.
 
 ![Group manager dialog](docs/screenshot-manager.png)
 

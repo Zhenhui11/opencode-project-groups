@@ -55,6 +55,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let homeTab = "all"
   let homeProjectKey = ""
   let searchQuery = ""
+  let searchOpening = false
   // Set by the sidebar slot during a render pass. On Home, the overlay replaces the native
   // projects column only when the navigation sidebar is not mounted (top-tabs layout or a
   // collapsed sidebar); a mounted sidebar already shows the groups itself.
@@ -777,11 +778,31 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function openSearch() {
+    if (searchOpening) return
+    searchOpening = true
     searchQuery = ""
     if (homeSearchEditor.Text() !== "") homeSearchEditor.SetText("")
     changed.Fire()
-    Dialog.Open("search")
-    focusEditor(homeSearchEditor)
+    // Open on the next tick so the click that pressed the bar has fully finished; opening a modal
+    // inside the same click can occasionally let its release reach the new backdrop and dismiss it.
+    task.spawn(async () => {
+      await task.wait(0.12)
+      Dialog.Open("search")
+      // Retry focus briefly while the modal settles. Stop as soon as the user has typed, so a
+      // late focus never selects/clears an in-progress query.
+      for (const delay of [0.08, 0.16, 0.24, 0.24]) {
+        await task.wait(delay)
+        try {
+          if (!homeSearchEditor.Text()) {
+            homeSearchEditor.Focus()
+            homeSearchEditor.SelectAll()
+          }
+        } catch (error) {
+          // Focus is best-effort; the dialog is still usable.
+        }
+      }
+      searchOpening = false
+    })
   }
 
   function chooseSearchProject(project) {
@@ -2352,6 +2373,16 @@ module.exports = plugin.defineWindow((ctx) => {
     group: "项目分组",
     featured: true,
     run: () => openManager(),
+  })
+
+  ctx.AddCommand({
+    id: "search",
+    title: "搜索项目与对话",
+    description: "搜索当前项目名称、路径以及全部对话标题",
+    keywords: "search 搜索 项目 对话 会话",
+    group: "项目分组",
+    featured: true,
+    run: () => openSearch(),
   })
 
   ctx.AddSlot({
