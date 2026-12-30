@@ -31,6 +31,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App")
   const Commands = ctx.GetService("Commands")
   const System = ctx.GetService("System")
+  const Menu = ctx.GetService("Menu")
+  const Toast = ctx.GetService("Toast")
 
   const changed = ctx.CreateSignal()
   const docStore = Store.Value("doc", L.emptyDoc())
@@ -445,6 +447,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function renderProjectBlock(project, doc, routedId, server) {
     const expanded = !!doc.expandedProjects[project.key]
+    const pinned = isPinned(doc.pinnedProjects, project.key)
     const nameColor = project.missing ? "text-faint" : project.active ? "text-base" : "text-weak"
     const status = project.waiting
       ? dot("status-warning", "等待处理")
@@ -452,8 +455,9 @@ module.exports = plugin.defineWindow((ctx) => {
         ? dot("accent", "正在运行")
         : null
 
-    const top = ui.row(
+    const top = ui.frame(
       {
+        direction: "row",
         key: "pg-p-" + project.key,
         w: "full",
         gap: 2,
@@ -465,6 +469,8 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: "surface-hover",
         hoverGroup: true,
         help: project.directory || project.key,
+        onContextMenu: (event) =>
+          openPinMenu(event, "project", project.key, project.name || project.key),
       },
       [
         ui.row(
@@ -487,6 +493,7 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
+            pinned ? ui.icon("pin", { size: 11, color: "icon-weak" }) : null,
             status,
           ].filter(Boolean),
         ),
@@ -526,13 +533,15 @@ module.exports = plugin.defineWindow((ctx) => {
       ),
     ]
 
-    for (const session of project.sessions.slice(0, 6)) {
+    for (const session of sortSessions(project.sessions, doc.sessionSort, doc.pinnedSessions).slice(0, 6)) {
       const waiting = L.isWaitingSession(session)
       const busy = !!session.busy || session.status === "busy"
       const selected = routedId === session.id
+      const sessionPinned = isPinned(doc.pinnedSessions, session.id)
       children.push(
-        ui.row(
+        ui.frame(
           {
+            direction: "row",
             key: "pg-s-" + session.id,
             w: "full",
             gap: 6,
@@ -544,6 +553,8 @@ module.exports = plugin.defineWindow((ctx) => {
             hover: selected ? undefined : "surface-hover",
             help: session.title || "未命名会话",
             onPress: () => openSession(session, server),
+            onContextMenu: (event) =>
+              openPinMenu(event, "session", session.id, session.title || "未命名会话"),
           },
           [
             waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
@@ -555,7 +566,8 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
-          ],
+            sessionPinned ? ui.icon("pin", { size: 11, color: "icon-weak" }) : null,
+          ].filter(Boolean),
         ),
       )
     }
@@ -583,10 +595,12 @@ module.exports = plugin.defineWindow((ctx) => {
   function renderGroupBlock(group, doc, projects, routedId, server) {
     const collapsed = !!doc.collapsedGroups[group.id]
     const color = L.groupColor(group)
-    const items = group.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
+    const items = orderedGroupProjects(group, doc).map((key) => projects[key] || L.placeholderProject(key))
+    const pinned = isPinned(doc.pinnedGroups, group.id)
 
-    const header = ui.row(
+    const header = ui.frame(
       {
+        direction: "row",
         key: "pg-g-" + group.id,
         w: "full",
         gap: 2,
@@ -596,6 +610,7 @@ module.exports = plugin.defineWindow((ctx) => {
         radius: 6,
         hover: "surface-hover",
         hoverGroup: true,
+        onContextMenu: (event) => openPinMenu(event, "group", group.id, group.name),
       },
       [
         ui.row(
@@ -620,8 +635,9 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
+            pinned ? ui.icon("pin", { size: 11, color: "icon-weak" }) : null,
             ui.text(String(items.length), { size: 11, color: "text-faint" }),
-          ],
+          ].filter(Boolean),
         ),
         iconBtn({
           key: "pg-ga-" + group.id,
@@ -728,7 +744,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } else {
       body = ui.col(
         { key: "pg-list", w: "full", gap: 5, maxH, scrollY: true, pr: 2 },
-        groups.map((group) => renderGroupBlock(group, doc, projects, routedId, props.server)),
+        orderedGroups(doc).map((group) => renderGroupBlock(group, doc, projects, routedId, props.server)),
       )
     }
 
@@ -841,6 +857,90 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
+  function isPinned(list, id) {
+    return Array.isArray(list) && list.includes(id)
+  }
+
+  function togglePin(kind, id, title) {
+    const doc = getDoc()
+    let next
+    let wasPinned = false
+    if (kind === "group") {
+      wasPinned = isPinned(doc.pinnedGroups, id)
+      next = L.togglePinnedGroup(doc, id)
+    } else if (kind === "project") {
+      wasPinned = isPinned(doc.pinnedProjects, id)
+      next = L.togglePinnedProject(doc, id)
+    } else {
+      wasPinned = isPinned(doc.pinnedSessions, id)
+      next = L.togglePinnedSession(doc, id)
+    }
+    commit(next)
+    changed.Fire()
+    try {
+      const noun = kind === "group" ? "分组" : kind === "project" ? "项目" : "会话"
+      const action = wasPinned ? "已取消置顶" : "已置顶"
+      Toast.Info(action + noun, title || "")
+    } catch (error) {
+      // Toasts are optional feedback; pinning already succeeded.
+    }
+  }
+
+  function openPinMenu(event, kind, id, title) {
+    const doc = getDoc()
+    const list =
+      kind === "group" ? doc.pinnedGroups : kind === "project" ? doc.pinnedProjects : doc.pinnedSessions
+    const pinned = isPinned(list, id)
+    const noun = kind === "group" ? "分组" : kind === "project" ? "项目" : "会话"
+    const x = event && typeof event.x === "number" ? event.x : 0
+    const y = event && typeof event.y === "number" ? event.y : 0
+    task.spawn(async () => {
+      try {
+        const picked = await Menu.OpenAsync({
+          x,
+          y,
+          items: [
+            {
+              id: "toggle-pin",
+              title: pinned ? "取消置顶" : "置顶" + noun,
+              icon: "pin",
+              checked: pinned,
+            },
+          ],
+        })
+        if (picked === "toggle-pin") togglePin(kind, id, title)
+      } catch (error) {
+        // Context menu is best-effort; ignore host menu failures.
+      }
+    })
+  }
+
+  function groupPeerPosition(doc, groupId) {
+    const pinned = isPinned(doc.pinnedGroups, groupId)
+    const peers = doc.groups.filter((group) => isPinned(doc.pinnedGroups, group.id) === pinned)
+    return { index: peers.findIndex((group) => group.id === groupId), total: peers.length }
+  }
+
+  function orderedGroups(doc) {
+    const pinned = new Set(doc.pinnedGroups)
+    const partition = (flag) => {
+      const list = doc.groups.filter((group) => pinned.has(group.id) === flag)
+      if (doc.groupSort === "name") list.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      else if (doc.groupSort === "count") {
+        list.sort((a, b) => b.projectKeys.length - a.projectKeys.length || String(a.name).localeCompare(String(b.name)))
+      }
+      return list
+    }
+    return partition(true).concat(partition(false))
+  }
+
+  function orderedGroupProjects(group, doc) {
+    const pinned = new Set(doc.pinnedProjects)
+    return group.projectKeys
+      .filter((key) => pinned.has(key))
+      .concat(group.projectKeys.filter((key) => !pinned.has(key)))
+  }
+
   function homeFooterRow(key, icon, label, onPress) {
     return ui.row(
       { key, w: "full", h: 28, gap: 8, align: "center", px: 6, radius: 6, hover: "surface-hover", onPress },
@@ -871,59 +971,75 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
-  function sortGroupEntries(entries, mode) {
+  function sortGroupEntries(entries, mode, pinnedGroups) {
     const fixed = entries.filter((entry) => entry.kind !== "group")
-    const groups = entries.filter((entry) => entry.kind === "group")
-    if (mode === "name") {
-      groups.sort((a, b) => String(a.name).localeCompare(String(b.name)))
-    } else if (mode === "count") {
-      groups.sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)))
+    const pinnedSet = new Set(pinnedGroups || [])
+    const pinned = entries.filter((entry) => entry.kind === "group" && pinnedSet.has(entry.id))
+    const rest = entries.filter((entry) => entry.kind === "group" && !pinnedSet.has(entry.id))
+    const sortPart = (groups) => {
+      if (mode === "name") groups.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      else if (mode === "count") groups.sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)))
+      return groups
     }
-    return fixed.concat(groups)
+    return fixed.concat(sortPart(pinned), sortPart(rest))
   }
 
-  function sortProjectList(list, mode, manualOrder) {
-    if (mode === "manual" && Array.isArray(manualOrder)) {
-      const order = {}
-      for (let i = 0; i < manualOrder.length; i++) order[manualOrder[i]] = i
-      return list.slice().sort((a, b) => {
-        const ai = order[a.key] === undefined ? 1e9 : order[a.key]
-        const bi = order[b.key] === undefined ? 1e9 : order[b.key]
-        return ai - bi
+  function sortProjectList(list, mode, manualOrder, pinnedProjects) {
+    const pinnedSet = new Set(pinnedProjects || [])
+    const pinned = list.filter((project) => pinnedSet.has(project.key))
+    const rest = list.filter((project) => !pinnedSet.has(project.key))
+    const sortPart = (items) => {
+      if (mode === "manual" && Array.isArray(manualOrder)) {
+        const order = {}
+        for (let i = 0; i < manualOrder.length; i++) order[manualOrder[i]] = i
+        return items.slice().sort((a, b) => {
+          const ai = order[a.key] === undefined ? 1e9 : order[a.key]
+          const bi = order[b.key] === undefined ? 1e9 : order[b.key]
+          return ai - bi
+        })
+      }
+      if (mode === "name") {
+        return items.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)))
+      }
+      if (mode === "sessions") {
+        return items
+          .slice()
+          .sort((a, b) => (b.sessionCount || 0) - (a.sessionCount || 0) || String(a.name).localeCompare(String(b.name)))
+      }
+      return items.slice().sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1
+        if ((b.lastActive || 0) !== (a.lastActive || 0)) return (b.lastActive || 0) - (a.lastActive || 0)
+        return String(a.name).localeCompare(String(b.name))
       })
     }
-    if (mode === "name") {
-      return list.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)))
-    }
-    if (mode === "sessions") {
-      return list
-        .slice()
-        .sort((a, b) => (b.sessionCount || 0) - (a.sessionCount || 0) || String(a.name).localeCompare(String(b.name)))
-    }
-    return list.slice().sort((a, b) => {
-      if (a.active !== b.active) return a.active ? -1 : 1
-      if ((b.lastActive || 0) !== (a.lastActive || 0)) return (b.lastActive || 0) - (a.lastActive || 0)
-      return String(a.name).localeCompare(String(b.name))
-    })
+    return sortPart(pinned).concat(sortPart(rest))
   }
 
-  function sortSessions(list, mode) {
-    if (mode === "title") {
-      return list.slice().sort((a, b) => String(a.title || "未命名会话").localeCompare(String(b.title || "未命名会话")))
+  function sortSessions(list, mode, pinnedSessions) {
+    const pinnedSet = new Set(pinnedSessions || [])
+    const pinned = list.filter((session) => pinnedSet.has(session.id))
+    const rest = list.filter((session) => !pinnedSet.has(session.id))
+    const sortPart = (items) => {
+      if (mode === "title") {
+        return items.slice().sort((a, b) => String(a.title || "未命名会话").localeCompare(String(b.title || "未命名会话")))
+      }
+      const direction = mode === "oldest" ? 1 : -1
+      return items.slice().sort((a, b) => {
+        const at = a.updated || a.created || 0
+        const bt = b.updated || b.created || 0
+        return (at - bt) * direction
+      })
     }
-    const direction = mode === "oldest" ? 1 : -1
-    return list.slice().sort((a, b) => {
-      const at = a.updated || a.created || 0
-      const bt = b.updated || b.created || 0
-      return (at - bt) * direction
-    })
+    return sortPart(pinned).concat(sortPart(rest))
   }
 
   function homeGroupRow(entry, selected, doc, options) {
     const showArrows = entry.kind === "group" && selected && doc.groupSort === "manual"
+    const pinned = entry.kind === "group" && isPinned(doc.pinnedGroups, entry.id)
     const opts = options || {}
-    return ui.row(
+    return ui.frame(
       {
+        direction: "row",
         key: "hp-g-" + entry.id,
         w: "full",
         h: 34,
@@ -935,6 +1051,8 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: selected ? undefined : "surface-hover",
         hoverGroup: true,
         help: entry.name,
+        onContextMenu:
+          entry.kind === "group" ? (event) => openPinMenu(event, "group", entry.id, entry.name) : undefined,
       },
       [
         ui.row(
@@ -960,8 +1078,9 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
+            pinned ? ui.icon("pin", { size: 12, color: "icon-weak" }) : null,
             ui.text(String(entry.count), { size: 11, color: "text-faint", noWrap: true }),
-          ],
+          ].filter(Boolean),
         ),
         showArrows
           ? iconBtn({
@@ -1001,8 +1120,9 @@ module.exports = plugin.defineWindow((ctx) => {
         ? dot("accent", "正在运行")
         : null
 
-    return ui.row(
+    return ui.frame(
       {
+        direction: "row",
         key: "hp-p-" + project.key,
         w: "full",
         h: 34,
@@ -1014,6 +1134,7 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: selected ? undefined : "surface-hover",
         hoverGroup: true,
         help: project.directory || project.key,
+        onContextMenu: opts.onContextMenu,
       },
       [
         ui.row(
@@ -1037,6 +1158,7 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
+            opts.pinned ? ui.icon("pin", { size: 12, color: "icon-weak" }) : null,
             status,
           ].filter(Boolean),
         ),
@@ -1082,15 +1204,20 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
-  function sortSessionEntries(entries, mode) {
+  function sortSessionEntries(entries, mode, pinnedSessions) {
     const order = {}
-    sortSessions(entries.map((entry) => entry.session), mode).forEach((session, index) => {
+    sortSessions(
+      entries.map((entry) => entry.session),
+      mode,
+      pinnedSessions,
+    ).forEach((session, index) => {
       order[session.id] = index
     })
     return entries.slice().sort((a, b) => (order[a.session.id] || 0) - (order[b.session.id] || 0))
   }
 
-  function homeSessionRow(session, active, server, projectLabel, showProject) {
+  function homeSessionRow(session, active, server, projectLabel, showProject, options) {
+    const opts = options || {}
     const waiting = L.isWaitingSession(session)
     const busy = !!session.busy || session.status === "busy"
     const title = ui.text(session.title || "未命名会话", {
@@ -1101,8 +1228,9 @@ module.exports = plugin.defineWindow((ctx) => {
       grow: 1,
       minW: 0,
     })
-    return ui.row(
+    return ui.frame(
       {
+        direction: "row",
         key: "hp-s-" + session.id,
         w: "full",
         h: showProject ? 46 : 34,
@@ -1114,6 +1242,7 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: active ? undefined : "surface-hover",
         help: (projectLabel ? projectLabel + " · " : "") + (session.title || "未命名会话"),
         onPress: () => openSession(session, server),
+        onContextMenu: opts.onContextMenu,
       },
       [
         waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
@@ -1123,7 +1252,8 @@ module.exports = plugin.defineWindow((ctx) => {
               ui.text(projectLabel, { size: 11, color: "text-weak", noWrap: true, truncate: true }),
             ])
           : title,
-      ],
+        opts.pinned ? ui.icon("pin", { size: 12, color: "icon-weak" }) : null,
+      ].filter(Boolean),
     )
   }
 
@@ -1159,9 +1289,10 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "folder",
         count: group.projectKeys.length,
         colorToken: L.groupColor(group),
+        pinned: isPinned(doc.pinnedGroups, group.id),
       })
     }
-    const groupEntries = sortGroupEntries(rawGroups, doc.groupSort)
+    const groupEntries = sortGroupEntries(rawGroups, doc.groupSort, doc.pinnedGroups)
 
     const leftHeader = ui.row({ key: "hp-header", w: "full", h: 28, gap: 2, align: "center", pl: 6, pr: 8 }, [
       ui.text("项目", { size: 13, weight: "semibold", color: "text-weak", grow: 1, noWrap: true }),
@@ -1200,12 +1331,10 @@ module.exports = plugin.defineWindow((ctx) => {
       }),
     ])
 
-    const groupRows = groupEntries.map((entry) =>
-      homeGroupRow(entry, effectiveTab === entry.tab, doc, {
-        index: doc.groups.findIndex((group) => group.id === entry.id),
-        total: doc.groups.length,
-      }),
-    )
+    const groupRows = groupEntries.map((entry) => {
+      const pos = entry.kind === "group" ? groupPeerPosition(doc, entry.id) : { index: 0, total: 0 }
+      return homeGroupRow(entry, effectiveTab === entry.tab, doc, { index: pos.index, total: pos.total })
+    })
     const groupList = ui.col({ key: "hp-groups-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, groupRows)
 
     const footer = ui.col({ key: "hp-footer", w: "full", gap: 1, px: 2, pt: 4 }, [
@@ -1232,7 +1361,12 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const canManualProjects = !!activeGroup
     const effectiveProjectSort = doc.projectSort === "manual" && !canManualProjects ? "recent" : doc.projectSort
-    const visibleProjects = sortProjectList(scopeProjects.slice(), effectiveProjectSort, activeGroup ? activeGroup.projectKeys : null)
+    const visibleProjects = sortProjectList(
+      scopeProjects.slice(),
+      effectiveProjectSort,
+      activeGroup ? activeGroup.projectKeys : null,
+      doc.pinnedProjects,
+    )
 
     const selectedProject = homeProjectKey ? projects[homeProjectKey] || null : null
     const projectSortOptions = []
@@ -1269,14 +1403,20 @@ module.exports = plugin.defineWindow((ctx) => {
     ])
 
     const manualOrder = activeGroup ? activeGroup.projectKeys : []
+    const pinnedProjectSet = new Set(doc.pinnedProjects)
     const projectRows = visibleProjects.map((project) => {
-      const index = manualOrder.indexOf(project.key)
+      const pinned = pinnedProjectSet.has(project.key)
+      const peers = manualOrder.filter((key) => pinnedProjectSet.has(key) === pinned)
+      const index = peers.indexOf(project.key)
       return homeProjectRow(project, homeProjectKey === project.key, server, {
         manual: canManualProjects && effectiveProjectSort === "manual",
         canUp: index > 0,
-        canDown: index >= 0 && index < manualOrder.length - 1,
+        canDown: index >= 0 && index < peers.length - 1,
         onUp: () => moveProjectBy(activeGroup.id, project.key, -1),
         onDown: () => moveProjectBy(activeGroup.id, project.key, 1),
+        pinned,
+        onContextMenu: (event) =>
+          openPinMenu(event, "project", project.key, project.name || project.key),
       })
     })
 
@@ -1306,7 +1446,7 @@ module.exports = plugin.defineWindow((ctx) => {
         { grow: 1 },
       )
     } else {
-      const sessions = sortSessions(selectedProject.sessions.slice(), doc.sessionSort)
+      const sessions = sortSessions(selectedProject.sessions.slice(), doc.sessionSort, doc.pinnedSessions)
       const rightHeader = ui.col({ key: "hp-right-header", w: "full", gap: 6, pb: 2 }, [
         ui.row({ w: "full", gap: 8, align: "center" }, [
           projectAvatar(selectedProject, 24),
@@ -1352,7 +1492,13 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       ])
 
-      const sessionRows = sessions.map((session) => homeSessionRow(session, routedId === session.id, server, "", false))
+      const sessionRows = sessions.map((session) =>
+        homeSessionRow(session, routedId === session.id, server, "", false, {
+          pinned: isPinned(doc.pinnedSessions, session.id),
+          onContextMenu: (event) =>
+            openPinMenu(event, "session", session.id, session.title || "未命名会话"),
+        }),
+      )
       const sessionList = sessionRows.length
         ? ui.col({ key: "hp-sessions-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, sessionRows)
         : homeEmpty(
@@ -1450,8 +1596,10 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---- search dialog: projects and conversations across the whole Home scope ----------------
 
   function searchProjectRow(project, doc, groupName) {
-    return ui.row(
+    const pinned = isPinned(doc.pinnedProjects, project.key)
+    return ui.frame(
       {
+        direction: "row",
         key: "hp-sr-project-" + project.key,
         w: "full",
         h: 46,
@@ -1462,6 +1610,8 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: "surface-hover",
         help: project.directory || project.key,
         onPress: () => chooseSearchProject(project),
+        onContextMenu: (event) =>
+          openPinMenu(event, "project", project.key, project.name || project.key),
       },
       [
         projectAvatar(project, 24),
@@ -1476,6 +1626,7 @@ module.exports = plugin.defineWindow((ctx) => {
               grow: 1,
               minW: 0,
             }),
+            pinned ? ui.icon("pin", { size: 12, color: "icon-weak" }) : null,
             groupName ? ui.badge({ text: groupName, variant: "subtle", maxW: 120 }) : null,
           ].filter(Boolean)),
           ui.text(project.directory || project.key, { size: 11, color: "text-weak", noWrap: true, truncate: true }),
@@ -1484,12 +1635,14 @@ module.exports = plugin.defineWindow((ctx) => {
     )
   }
 
-  function searchSessionRow(entry, active, server) {
+  function searchSessionRow(entry, active, server, options) {
+    const opts = options || {}
     const session = entry.session
     const waiting = L.isWaitingSession(session)
     const busy = !!session.busy || session.status === "busy"
-    return ui.row(
+    return ui.frame(
       {
+        direction: "row",
         key: "hp-sr-session-" + session.id,
         w: "full",
         h: 46,
@@ -1501,6 +1654,7 @@ module.exports = plugin.defineWindow((ctx) => {
         hover: active ? undefined : "surface-hover",
         help: (entry.project.name || entry.project.key) + " · " + (session.title || "未命名会话"),
         onPress: () => chooseSearchSession(session, server),
+        onContextMenu: opts.onContextMenu,
       },
       [
         waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
@@ -1523,7 +1677,8 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ]),
         ]),
-      ],
+        opts.pinned ? ui.icon("pin", { size: 12, color: "icon-weak" }) : null,
+      ].filter(Boolean),
     )
   }
 
@@ -1541,6 +1696,9 @@ module.exports = plugin.defineWindow((ctx) => {
       ? L.searchProjects(base, query)
       : base.slice()
     matchedProjects.sort((a, b) => {
+      const ap = isPinned(doc.pinnedProjects, a.key)
+      const bp = isPinned(doc.pinnedProjects, b.key)
+      if (ap !== bp) return ap ? -1 : 1
       if (a.active !== b.active) return a.active ? -1 : 1
       if ((b.lastActive || 0) !== (a.lastActive || 0)) return (b.lastActive || 0) - (a.lastActive || 0)
       return String(a.name).localeCompare(String(b.name))
@@ -1560,7 +1718,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }
       }
     }
-    const sortedSessions = sortSessionEntries(matchedSessions, doc.sessionSort)
+    const sortedSessions = sortSessionEntries(matchedSessions, doc.sessionSort, doc.pinnedSessions)
 
     const searchRow = ui.row({ key: "hp-sd-search-row", w: "full", h: 38, gap: 6, align: "center" }, [
       ui.icon("search", { size: 17, color: "icon-weak" }),
@@ -1627,7 +1785,11 @@ module.exports = plugin.defineWindow((ctx) => {
       sessionList = ui.col(
         { key: "hp-sd-sessions", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 },
         sortedSessions.map((entry) =>
-          searchSessionRow(entry, routedId === entry.session.id, server),
+          searchSessionRow(entry, routedId === entry.session.id, server, {
+            pinned: isPinned(doc.pinnedSessions, entry.session.id),
+            onContextMenu: (event) =>
+              openPinMenu(event, "session", entry.session.id, entry.session.title || "未命名会话"),
+          }),
         ),
       )
     } else {
@@ -1710,10 +1872,12 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---- manager dialog -----------------------------------------------------
 
-  function navItem(key, viewId, icon, label, count, colorToken, activeView) {
+  function navItem(key, viewId, icon, label, count, colorToken, activeView, options) {
     const selected = activeView === viewId
-    return ui.row(
+    const opts = options || {}
+    return ui.frame(
       {
+        direction: "row",
         key,
         w: "full",
         gap: 8,
@@ -1724,6 +1888,7 @@ module.exports = plugin.defineWindow((ctx) => {
         selected,
         hover: selected ? undefined : "surface-hover",
         onPress: () => selectView(viewId),
+        onContextMenu: opts.onContextMenu,
       },
       [
         colorToken
@@ -1738,8 +1903,9 @@ module.exports = plugin.defineWindow((ctx) => {
           noWrap: true,
           truncate: true,
         }),
+        opts.pinned ? ui.icon("pin", { size: 11, color: "icon-weak" }) : null,
         ui.text(String(count), { size: 11, color: "text-faint" }),
-      ],
+      ].filter(Boolean),
     )
   }
 
@@ -1751,7 +1917,7 @@ module.exports = plugin.defineWindow((ctx) => {
       navItem("pg-nav-all", "all", "layers", "全部项目", all.length, "", activeView),
       navItem("pg-nav-ungrouped", "ungrouped", "folder", "未分组", activeUngrouped.length, "", activeView),
     ]
-    for (const group of doc.groups) {
+    for (const group of orderedGroups(doc)) {
       rows.push(
         navItem(
           "pg-nav-" + group.id,
@@ -1761,6 +1927,10 @@ module.exports = plugin.defineWindow((ctx) => {
           group.projectKeys.length,
           L.groupColor(group),
           activeView,
+          {
+            pinned: isPinned(doc.pinnedGroups, group.id),
+            onContextMenu: (event) => openPinMenu(event, "group", group.id, group.name),
+          },
         ),
       )
     }
@@ -2107,9 +2277,10 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildGroupView(group, doc, projects, catalog) {
-    const index = doc.groups.findIndex((item) => item.id === group.id)
+    const groupPos = groupPeerPosition(doc, group.id)
+    const index = groupPos.index
     const color = L.groupColor(group)
-    const members = group.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
+    const members = orderedGroupProjects(group, doc).map((key) => projects[key] || L.placeholderProject(key))
     const renaming = dialog.renameId === group.id
     const confirmDelete = dialog.confirmDeleteId === group.id
     const candidates = L.candidateProjects(projects, doc, group.id, dialog.search, 25)
@@ -2168,7 +2339,7 @@ module.exports = plugin.defineWindow((ctx) => {
             label: "下移分组",
             help: "下移分组",
             iconSize: 15,
-            disabled: index >= doc.groups.length - 1,
+            disabled: index >= groupPos.total - 1,
             onPress: () => moveGroupBy(group.id, 1),
           }),
           iconBtn({

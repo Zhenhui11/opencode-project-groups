@@ -145,4 +145,50 @@ assert.equal(doc.groupSort, "name")
 assert.equal(doc.projectSort, "manual")
 assert.equal(doc.sessionSort, "oldest")
 
+// pinned groups / projects / sessions ---------------------------------------------------------
+doc = L.emptyDoc()
+doc = L.createGroup(doc, "G1", "accent", "g1").doc
+doc = L.createGroup(doc, "G2", "status-info", "g2").doc
+doc = L.createGroup(doc, "G3", "status-success", "g3").doc
+doc = L.assignProject(doc, "k1", "g1")
+doc = L.assignProject(doc, "k2", "g1")
+doc = L.assignProject(doc, "k3", "g1")
+doc = L.togglePinnedGroup(doc, "g2")
+assert.deepEqual(doc.pinnedGroups, ["g2"])
+assert.deepEqual(doc.groups.map((g) => g.id), ["g1", "g2", "g3"])
+doc = L.moveGroup(doc, "g2", -1)
+assert.deepEqual(doc.groups.map((g) => g.id), ["g1", "g2", "g3"]) // pinned cannot cross unpinned
+doc = L.togglePinnedGroup(doc, "g3")
+assert.deepEqual(doc.pinnedGroups, ["g2", "g3"])
+doc = L.moveGroup(doc, "g3", -1)
+assert.deepEqual(doc.groups.map((g) => g.id), ["g1", "g3", "g2"]) // reorder within pinned only
+doc = L.togglePinnedGroup(doc, "g2")
+assert.deepEqual(doc.pinnedGroups, ["g3"])
+doc = L.togglePinnedGroup(doc, "missing")
+assert.deepEqual(doc.pinnedGroups, ["g3"])
+
+const pinnedDeleteDoc = L.deleteGroup(doc, "g3")
+assert.deepEqual(pinnedDeleteDoc.pinnedGroups, [])
+
+doc = L.togglePinnedProject(doc, "k2")
+doc = L.moveProjectInGroup(doc, "g1", "k2", -1)
+assert.deepEqual(doc.groups[0].projectKeys, ["k1", "k2", "k3"])
+doc = L.togglePinnedProject(doc, "k3")
+assert.deepEqual(doc.pinnedProjects, ["k2", "k3"])
+doc = L.moveProjectInGroup(doc, "g1", "k3", -1)
+assert.deepEqual(doc.groups[0].projectKeys, ["k1", "k3", "k2"])
+doc = L.togglePinnedProject(doc, "k2")
+assert.deepEqual(doc.pinnedProjects, ["k3"])
+
+doc = L.togglePinnedSession(doc, "s1")
+doc = L.togglePinnedSession(doc, "s2")
+assert.deepEqual(doc.pinnedSessions, ["s1", "s2"])
+doc = L.togglePinnedSession(doc, "s1")
+assert.deepEqual(doc.pinnedSessions, ["s2"])
+
+doc = L.normalizeDoc({ groups: [{ id: "g1", name: "G1", projectKeys: [] }], pinnedGroups: ["g1", "gone", "g1"], pinnedProjects: ["k1", "k1"], pinnedSessions: ["s1", "s1"] })
+assert.deepEqual(doc.pinnedGroups, ["g1"])
+assert.deepEqual(doc.pinnedProjects, ["k1"])
+assert.deepEqual(doc.pinnedSessions, ["s1"])
+
 console.log("logic tests passed")

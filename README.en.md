@@ -6,7 +6,7 @@
 
 [简体中文](README.md) | **English**
 
-> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with sorting for groups, projects, and sessions, plus project and conversation search.
+> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with sorting for groups, projects, and sessions, right-click pinning, plus project and conversation search.
 
 > Contains only plugin source code, icons, docs, and tests. No OpenCode config, API keys, tokens, account data, or local data are included.
 
@@ -25,6 +25,10 @@
   - **Projects**: Manual (within a group) / Recently active / Name / Session count. In manual mode, the selected project row shows up/down buttons.
   - **Sessions**: Recently updated / Oldest / Title.
   - Sort modes and manual order are saved automatically.
+- **Right-click pinning**
+  - Right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session”; when already pinned, the menu shows “Unpin” with a check mark.
+  - Pinned groups move to the top of the groups list; pinned projects move to the top of their group (and are also prioritized in the All / Ungrouped views); pinned sessions move to the top of the project’s session list. Pinned items take precedence over the current sort mode, and unpinning returns them to their original sorted position.
+  - Pinned rows show a pin icon, and pinned state is saved automatically across restarts. Pinning works in the Home three-pane view, the search dialog, and the sidebar view.
 - **Group management**
   - Create, rename, delete, move groups up/down, and pick a group color.
   - Assign projects from “All Projects” with a per-row dropdown, or search and add projects inside a group; projects in another group can be moved with one click.
@@ -39,6 +43,8 @@
 ![Group manager dialog](docs/screenshot-manager.png)
 
 ![Search projects and conversations](docs/screenshot-search.png)
+
+![Right-click to pin a group, project, or session](docs/screenshot-pin.png)
 
 ## Installation
 
@@ -85,7 +91,8 @@ icons/
    - Create and name a group.
    - Search in “Add Project” on the right and click “Add”.
    - Or choose a group from the dropdown on each row under “All Projects”.
-4. Manual sorting: set group sorting to “Manual” and use the up/down arrows on the selected group row; set project sorting to “Manual” and use the up/down arrows on the selected project row.
+4. Manual sorting: set group sorting to “Manual” and use the up/down arrows on the selected group row; set project sorting to “Manual” and use the up/down arrows on the selected project row. Manual movement swaps within the same pinned/unpinned partition and never crosses it.
+5. Pinning: right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session” to move it to the top of its list; right-click again and choose “Unpin” to restore it. Pinned items show a pin icon.
 
 ## Compatibility
 
@@ -120,7 +127,7 @@ node --check logic.js
 node test/logic.test.cjs
 ```
 
-The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, search, and candidate filtering.
+The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, pinned partitions and unpinning, search, and candidate filtering.
 
 ## Security & Privacy
 

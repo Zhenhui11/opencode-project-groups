@@ -26,6 +26,9 @@ function emptyDoc() {
     groupSort: "manual",
     projectSort: "recent",
     sessionSort: "recent",
+    pinnedGroups: [],
+    pinnedProjects: [],
+    pinnedSessions: [],
   }
 }
 
@@ -48,6 +51,9 @@ function cloneDoc(doc) {
     groupSort: doc.groupSort,
     projectSort: doc.projectSort,
     sessionSort: doc.sessionSort,
+    pinnedGroups: doc.pinnedGroups.slice(),
+    pinnedProjects: doc.pinnedProjects.slice(),
+    pinnedSessions: doc.pinnedSessions.slice(),
   }
 }
 
@@ -102,6 +108,21 @@ function normalizeDoc(raw) {
   doc.groupSort = GROUP_SORTS.includes(raw.groupSort) ? raw.groupSort : "manual"
   doc.projectSort = PROJECT_SORTS.includes(raw.projectSort) ? raw.projectSort : "recent"
   doc.sessionSort = SESSION_SORTS.includes(raw.sessionSort) ? raw.sessionSort : "recent"
+  const uniqueStrings = (value) => {
+    if (!Array.isArray(value)) return []
+    const seen = new Set()
+    const out = []
+    for (const item of value) {
+      if (typeof item !== "string" || !item || seen.has(item)) continue
+      seen.add(item)
+      out.push(item)
+    }
+    return out
+  }
+  const groupIds = new Set(doc.groups.map((group) => group.id))
+  doc.pinnedGroups = uniqueStrings(raw.pinnedGroups).filter((id) => groupIds.has(id))
+  doc.pinnedProjects = uniqueStrings(raw.pinnedProjects)
+  doc.pinnedSessions = uniqueStrings(raw.pinnedSessions)
   return doc
 }
 
@@ -325,6 +346,7 @@ function deleteGroup(doc, groupId) {
   const next = cloneDoc(doc)
   next.groups = next.groups.filter((group) => group.id !== groupId)
   delete next.collapsedGroups[groupId]
+  next.pinnedGroups = next.pinnedGroups.filter((id) => id !== groupId)
   return next
 }
 
@@ -345,14 +367,37 @@ function setGroupColor(doc, groupId, color) {
   return next
 }
 
+function movePartitioned(keys, isPinned, targetKey, delta, swap) {
+  const targetPinned = !!isPinned(targetKey)
+  const indices = []
+  for (let i = 0; i < keys.length; i++) {
+    if (!!isPinned(keys[i]) === targetPinned) indices.push(i)
+  }
+  const position = indices.findIndex((i) => keys[i] === targetKey)
+  if (position < 0) return false
+  const nextPosition = position + delta
+  if (nextPosition < 0 || nextPosition >= indices.length) return false
+  swap(indices[position], indices[nextPosition])
+  return true
+}
+
 function moveGroup(doc, groupId, delta) {
   const next = cloneDoc(doc)
-  const index = next.groups.findIndex((group) => group.id === groupId)
-  if (index < 0) return next
-  const target = index + delta
-  if (target < 0 || target >= next.groups.length) return next
-  const [group] = next.groups.splice(index, 1)
-  next.groups.splice(target, 0, group)
+  const pinned = new Set(next.pinnedGroups)
+  const targetPinned = pinned.has(groupId)
+  const indices = []
+  next.groups.forEach((group, index) => {
+    if (pinned.has(group.id) === targetPinned) indices.push(index)
+  })
+  const position = indices.findIndex((index) => next.groups[index].id === groupId)
+  if (position < 0) return cloneDoc(doc)
+  const nextPosition = position + delta
+  if (nextPosition < 0 || nextPosition >= indices.length) return cloneDoc(doc)
+  const a = indices[position]
+  const b = indices[nextPosition]
+  const tmp = next.groups[a]
+  next.groups[a] = next.groups[b]
+  next.groups[b] = tmp
   return next
 }
 
@@ -360,12 +405,43 @@ function moveProjectInGroup(doc, groupId, projectKey, delta) {
   const next = cloneDoc(doc)
   const group = next.groups.find((item) => item.id === groupId)
   if (!group) return next
-  const index = group.projectKeys.indexOf(projectKey)
-  if (index < 0) return next
-  const target = index + delta
-  if (target < 0 || target >= group.projectKeys.length) return next
-  const [key] = group.projectKeys.splice(index, 1)
-  group.projectKeys.splice(target, 0, key)
+  const pinned = new Set(next.pinnedProjects)
+  movePartitioned(
+    group.projectKeys,
+    (key) => pinned.has(key),
+    projectKey,
+    delta,
+    (a, b) => {
+      const tmp = group.projectKeys[a]
+      group.projectKeys[a] = group.projectKeys[b]
+      group.projectKeys[b] = tmp
+    },
+  )
+  return next
+}
+
+function togglePinnedGroup(doc, groupId) {
+  if (!doc.groups.some((group) => group.id === groupId)) return cloneDoc(doc)
+  const next = cloneDoc(doc)
+  const index = next.pinnedGroups.indexOf(groupId)
+  if (index >= 0) next.pinnedGroups.splice(index, 1)
+  else next.pinnedGroups.push(groupId)
+  return next
+}
+
+function togglePinnedProject(doc, projectKey) {
+  const next = cloneDoc(doc)
+  const index = next.pinnedProjects.indexOf(projectKey)
+  if (index >= 0) next.pinnedProjects.splice(index, 1)
+  else next.pinnedProjects.push(projectKey)
+  return next
+}
+
+function togglePinnedSession(doc, sessionId) {
+  const next = cloneDoc(doc)
+  const index = next.pinnedSessions.indexOf(sessionId)
+  if (index >= 0) next.pinnedSessions.splice(index, 1)
+  else next.pinnedSessions.push(sessionId)
   return next
 }
 
@@ -468,6 +544,9 @@ module.exports = {
   setGroupColor,
   moveGroup,
   moveProjectInGroup,
+  togglePinnedGroup,
+  togglePinnedProject,
+  togglePinnedSession,
   setGroupSort,
   setProjectSort,
   setSessionSort,
