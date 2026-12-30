@@ -37,7 +37,8 @@
 - **Group management**
   - Create, rename, delete, move groups up/down, and pick a group color.
   - Assign projects from “All Projects” with a per-row dropdown, or search and add projects inside a group; projects in another group can be moved with one click.
-  - Search by project name or path. A project belongs to only one group; deleting a group never deletes projects.
+  - Search by project name or path. After the manager opens, its search box retries focus until the dialog is ready, so you can type immediately; click a found project row or the ↗ button at its end to open the project: the manager closes, returns to Home, selects the project's group, and shows all of its conversations.
+  - A project belongs to only one group; deleting a group never deletes projects.
 - **Sidebar integration** (sidebar layout)
   - The same grouped project section appears in the sidebar, and both the whole section and individual groups can be collapsed.
 - **Local auto-save**
@@ -100,6 +101,7 @@ icons/
    - Create and name a group.
    - Search in “Add Project” on the right and click “Add”.
    - Or choose a group from the dropdown on each row under “All Projects”.
+   - Type a name or path in the “All Projects / Ungrouped” search box to filter immediately; click a found project row or the ↗ button at its end to close the manager, return to Home, and open that project with all of its conversations.
 4. Manual sorting: set group sorting to “Manual” and use the up/down arrows on the selected group row; set project sorting to “Manual” and use the up/down arrows on the selected project row. Manual movement swaps within the same pinned/unpinned partition and never crosses it.
 5. Pinning: right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session” to move it to the top of its list; right-click again and choose “Unpin” to restore it. Pinned items show a pin icon.
 6. Deletion: right-click a group, project, or conversation and choose “Delete Group / Delete Project / Delete Conversation”, then confirm in the dialog. Deleting a project only hides it from the plugin's lists and it can be restored under “Project Groups Manager → Deleted”; deleting a group never deletes projects; deleting a conversation permanently removes the conversation and its subagents and cannot be undone.

@@ -162,16 +162,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---- actions ------------------------------------------------------------
 
-  function focusEditor(editor) {
+  function focusEditor(editor, options) {
+    const opts = options || {}
+    const delays = opts.retry ? [0.06, 0.12, 0.2, 0.25, 0.3] : [0.05]
     task.spawn(async () => {
-      await task.wait(0.05)
-      try {
-        editor.Focus()
-        editor.SelectAll()
-      } catch (error) {
-        // Focus is a convenience only.
+      for (const delay of delays) {
+        await task.wait(delay)
+        try {
+          if (opts.stopWhenTyping && editor.Text()) return
+          editor.Focus()
+          if (opts.selectAll !== false) editor.SelectAll()
+        } catch (error) {
+          // Focus is a convenience only.
+        }
       }
     })
+  }
+
+  function focusSearchRetry() {
+    focusEditor(searchEditor, { retry: true, stopWhenTyping: true })
   }
 
   function setSearch(text) {
@@ -189,7 +198,7 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.search = ""
     if (searchEditor.Text() !== "") searchEditor.SetText("")
     changed.Fire()
-    if (viewId !== "new") focusEditor(searchEditor)
+    if (viewId !== "new") focusSearchRetry()
   }
 
   function openManager(groupId, options) {
@@ -219,7 +228,29 @@ module.exports = plugin.defineWindow((ctx) => {
     Dialog.Open("manage")
     refreshCatalog()
     if (dialog.view === "new") focusEditor(newNameEditor)
-    else focusEditor(searchEditor)
+    else focusSearchRetry()
+  }
+
+  function openProjectFromManager(projectKey) {
+    const doc = getDoc()
+    const group = L.groupOf(doc, projectKey)
+    Dialog.Close()
+    homeTab = group ? group.id : "ungrouped"
+    homeProjectKey = projectKey
+    changed.Fire()
+    let route = null
+    try {
+      route = App.Route()
+    } catch (error) {
+      route = null
+    }
+    if (!route || route.kind !== "home") {
+      try {
+        Commands.Run("home")
+      } catch (error) {
+        // Navigation is best-effort; the project selection is kept for Home.
+      }
+    }
   }
 
   function startNewGroup() {
@@ -249,7 +280,7 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.search = ""
     if (searchEditor.Text() !== "") searchEditor.SetText("")
     changed.Fire()
-    focusEditor(searchEditor)
+    focusSearchRetry()
   }
 
   function startRename(groupId) {
@@ -270,14 +301,14 @@ module.exports = plugin.defineWindow((ctx) => {
     dialog.renameId = ""
     dialog.renameText = ""
     changed.Fire()
-    focusEditor(searchEditor)
+    focusSearchRetry()
   }
 
   function cancelRename() {
     dialog.renameId = ""
     dialog.renameText = ""
     changed.Fire()
-    focusEditor(searchEditor)
+    focusSearchRetry()
   }
 
   function askDeleteGroup(groupId) {
@@ -915,7 +946,7 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
     Dialog.Open("add-project")
     refreshCatalog()
-    focusEditor(searchEditor)
+    focusSearchRetry()
   }
 
   function closeAddProject() {
@@ -2249,7 +2280,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 size: 26,
                 onPress: () => {
                   setSearch("")
-                  focusEditor(searchEditor)
+                  focusSearchRetry()
                 },
               })
             : null,
@@ -2431,7 +2462,7 @@ module.exports = plugin.defineWindow((ctx) => {
             iconSize: 14,
             onPress: () => {
               setSearch("")
-              focusEditor(searchEditor)
+              focusSearchRetry()
             },
           })
         : null,
@@ -2467,29 +2498,52 @@ module.exports = plugin.defineWindow((ctx) => {
         help: project.directory || project.key,
       },
       [
-        projectAvatar(project, 24),
-        ui.col({ grow: 1, minW: 0, gap: 1 }, [
-          ui.row({ w: "full", gap: 6, align: "center", minW: 0 }, [
-            ui.text(project.name || "未命名项目", {
-              size: 13,
-              weight: "medium",
-              color: project.missing ? "text-faint" : "text-base",
-              noWrap: true,
-              truncate: true,
-              grow: 1,
-              minW: 0,
-            }),
-            project.waiting ? dot("status-warning", "等待处理") : null,
-            !project.waiting && project.busy ? dot("accent", "正在运行") : null,
-            !project.active ? ui.badge({ text: "无会话", variant: "subtle" }) : null,
-          ].filter(Boolean)),
-          ui.text(project.directory || project.key, {
-            size: 11,
-            color: "text-weak",
-            noWrap: true,
-            truncate: true,
-          }),
-        ]),
+        ui.row(
+          {
+            key: "pg-mo-" + project.key,
+            grow: 1,
+            minW: 0,
+            h: "full",
+            gap: 8,
+            align: "center",
+            help: "打开项目：" + (project.name || project.key),
+            onPress: () => openProjectFromManager(project.key),
+          },
+          [
+            projectAvatar(project, 24),
+            ui.col({ grow: 1, minW: 0, gap: 1 }, [
+              ui.row({ w: "full", gap: 6, align: "center", minW: 0 }, [
+                ui.text(project.name || "未命名项目", {
+                  size: 13,
+                  weight: "medium",
+                  color: project.missing ? "text-faint" : "text-base",
+                  noWrap: true,
+                  truncate: true,
+                  grow: 1,
+                  minW: 0,
+                }),
+                project.waiting ? dot("status-warning", "等待处理") : null,
+                !project.waiting && project.busy ? dot("accent", "正在运行") : null,
+                !project.active ? ui.badge({ text: "无会话", variant: "subtle" }) : null,
+              ].filter(Boolean)),
+              ui.text(project.directory || project.key, {
+                size: 11,
+                color: "text-weak",
+                noWrap: true,
+                truncate: true,
+              }),
+            ]),
+          ],
+        ),
+        iconBtn({
+          key: "pg-open-" + project.key,
+          icon: "arrow-up-right",
+          label: "打开项目 " + (project.name || ""),
+          help: "打开项目",
+          color: "icon-weak",
+          iconSize: 14,
+          onPress: () => openProjectFromManager(project.key),
+        }),
         projectSelect(project, doc),
         mode === "group" && current === groupId
           ? iconBtn({
@@ -2890,7 +2944,7 @@ module.exports = plugin.defineWindow((ctx) => {
               iconSize: 14,
               onPress: () => {
                 setSearch("")
-                focusEditor(searchEditor)
+                focusSearchRetry()
               },
             })
           : null,
