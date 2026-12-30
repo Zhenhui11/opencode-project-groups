@@ -6,7 +6,7 @@
 
 [简体中文](README.md) | **English**
 
-> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with sorting for groups, projects, and sessions, right-click pinning and deletion, plus project and conversation search.
+> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with in-group project search and adding, sorting for groups, projects, and sessions, right-click pinning and deletion, plus project and conversation search.
 
 > Contains only plugin source code, icons, docs, and tests. No OpenCode config, API keys, tokens, account data, or local data are included.
 
@@ -20,6 +20,7 @@
   - **Right pane · All Conversations**: selecting a project in the middle lists all of its sessions on the right; when no project is selected, it shows “Select a project to see all conversations”.
   - Click a session to open it. Use `+` on a project row or “New Session” in the right pane to start a new session in that project.
   - **Search projects and conversations**: click the top search box to open the “Search Projects & Conversations” dialog. Type a keyword to search project names/paths and conversation titles/project names at once; results are split into Projects and Conversations — click a project to jump to all of its conversations, or click a conversation to open it directly. “Automations / Settings / Help” stay at the bottom of the left pane.
+  - **Add projects within a group**: when a custom group is selected, an **Add Project** button appears to the right of the “All Projects” header in the middle pane; an empty group shows a centered “Add Project” call-to-action; the group context menu also offers “Add Project”. The dialog focuses its search box automatically, lets you search by project name or path, and labels each candidate as “Ungrouped / In <group> / No sessions”. You can add several projects in a row; projects in another group show “Move here”, and the group count, candidate list, and “Added N” counter update immediately.
 - **Sorting**
   - **Groups**: Manual / Name / Project count. In manual mode, the selected group row shows up/down buttons.
   - **Projects**: Manual (within a group) / Recently active / Name / Session count. In manual mode, the selected project row shows up/down buttons.
@@ -47,6 +48,8 @@
 ![Group manager dialog](docs/screenshot-manager.png)
 
 ![Search projects and conversations](docs/screenshot-search.png)
+
+![Add projects within a group](docs/screenshot-add-project.png)
 
 ![Right-click pinning menu](docs/screenshot-pin.png)
 
@@ -100,6 +103,7 @@ icons/
 4. Manual sorting: set group sorting to “Manual” and use the up/down arrows on the selected group row; set project sorting to “Manual” and use the up/down arrows on the selected project row. Manual movement swaps within the same pinned/unpinned partition and never crosses it.
 5. Pinning: right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session” to move it to the top of its list; right-click again and choose “Unpin” to restore it. Pinned items show a pin icon.
 6. Deletion: right-click a group, project, or conversation and choose “Delete Group / Delete Project / Delete Conversation”, then confirm in the dialog. Deleting a project only hides it from the plugin's lists and it can be restored under “Project Groups Manager → Deleted”; deleting a group never deletes projects; deleting a conversation permanently removes the conversation and its subagents and cannot be undone.
+7. Adding projects: select a group in the Home left pane and click **Add Project** to the right of the “All Projects” header in the middle pane (or use the centered button in an empty group); you can also right-click a group and choose “Add Project”. Search by project name or path and click “Add / Move here” to add it to the current group. Add as many as you like, then click “Done” or close the dialog.
 
 ## Compatibility
 

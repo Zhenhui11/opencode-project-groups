@@ -50,6 +50,7 @@ module.exports = plugin.defineWindow((ctx) => {
     renameText: "",
     confirmDeleteId: "",
     newColor: L.COLORS[0].token,
+    addGroupId: "",
   }
 
   let catalogVersion = 0
@@ -58,6 +59,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let homeProjectKey = ""
   let searchQuery = ""
   let searchOpening = false
+  let addProjectCount = 0
   // Set by the sidebar slot during a render pass. On Home, the overlay replaces the native
   // projects column only when the navigation sidebar is not mounted (top-tabs layout or a
   // collapsed sidebar); a mounted sidebar already shows the groups itself.
@@ -886,6 +888,63 @@ module.exports = plugin.defineWindow((ctx) => {
 
   let deleteDialogOpen = false
 
+  function finishAddProject() {
+    const group = getDoc().groups.find((item) => item.id === dialog.addGroupId)
+    const count = addProjectCount
+    dialog.addGroupId = ""
+    dialog.search = ""
+    addProjectCount = 0
+    if (searchEditor.Text() !== "") searchEditor.SetText("")
+    changed.Fire()
+    if (count > 0 && group) {
+      try {
+        Toast.Success("已添加到分组", count + " 个项目已加入“" + group.name + "”")
+      } catch (error) {
+        // Toast feedback is optional.
+      }
+    }
+  }
+
+  function openAddProject(groupId) {
+    const doc = getDoc()
+    if (!doc.groups.some((group) => group.id === groupId)) return
+    dialog.addGroupId = groupId
+    dialog.search = ""
+    addProjectCount = 0
+    if (searchEditor.Text() !== "") searchEditor.SetText("")
+    changed.Fire()
+    Dialog.Open("add-project")
+    refreshCatalog()
+    focusEditor(searchEditor)
+  }
+
+  function closeAddProject() {
+    finishAddProject()
+    Dialog.Close()
+  }
+
+  function dismissAddProject() {
+    if (!dialog.addGroupId) return
+    finishAddProject()
+  }
+
+  function addProjectToGroupFromDialog(projectKey, groupId) {
+    const doc = getDoc()
+    const group = doc.groups.find((item) => item.id === groupId)
+    if (!group) return
+    commit(L.assignProject(doc, projectKey, groupId))
+    addProjectCount += 1
+    changed.Fire()
+    task.spawn(async () => {
+      await task.wait(0.05)
+      try {
+        searchEditor.Focus()
+      } catch (error) {
+        // Focus is best-effort.
+      }
+    })
+  }
+
   function itemNoun(kind) {
     return kind === "group" ? "分组" : kind === "project" ? "项目" : "会话"
   }
@@ -904,26 +963,29 @@ module.exports = plugin.defineWindow((ctx) => {
     const y = event && typeof event.y === "number" ? event.y : 0
     task.spawn(async () => {
       try {
-        const picked = await Menu.OpenAsync({
-          x,
-          y,
-          items: [
-            {
-              id: "toggle-pin",
-              title: pinned ? "取消置顶" : "置顶" + noun,
-              icon: "pin",
-              checked: pinned,
-            },
-            { kind: "separator" },
-            {
-              id: "delete",
-              title: itemDeleteLabel(kind),
-              icon: "trash-2",
-              danger: true,
-            },
-          ],
-        })
-        if (picked === "toggle-pin") togglePin(kind, id, title)
+        const items = []
+        if (kind === "group") {
+          items.push({ id: "add-project", title: "添加项目", icon: "plus" })
+          items.push({ kind: "separator" })
+        }
+        items.push(
+          {
+            id: "toggle-pin",
+            title: pinned ? "取消置顶" : "置顶" + noun,
+            icon: "pin",
+            checked: pinned,
+          },
+          { kind: "separator" },
+          {
+            id: "delete",
+            title: itemDeleteLabel(kind),
+            icon: "trash-2",
+            danger: true,
+          },
+        )
+        const picked = await Menu.OpenAsync({ x, y, items })
+        if (picked === "add-project") openAddProject(id)
+        else if (picked === "toggle-pin") togglePin(kind, id, title)
         else if (picked === "delete") openDeleteConfirm(kind, id, title, options)
       } catch (error) {
         // Context menu is best-effort; ignore host menu failures.
@@ -1113,7 +1175,8 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.icon(icon, { size: 24, color: "icon-weaker" }),
         ui.text(title, { size: 14, weight: "semibold", color: "text-base", textAlign: "center" }),
         ui.text(description, { size: 12, color: "text-weak", textAlign: "center", wrap: true, maxW: 300 }),
-      ],
+        opts.action || null,
+      ].filter(Boolean),
     )
   }
 
@@ -1539,7 +1602,17 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.row({ w: "full", gap: 6, align: "center" }, [
         ui.text("所有项目", { size: 14, weight: "semibold", color: "text-strong", grow: 1, minW: 0, noWrap: true }),
         ui.badge({ text: String(visibleProjects.length), variant: "subtle" }),
-      ]),
+        activeGroup
+          ? ui.button({
+              key: "hp-add-project-to-group",
+              text: "添加项目",
+              icon: "plus",
+              size: "small",
+              variant: "outline",
+              onPress: () => openAddProject(activeGroup.id),
+            })
+          : null,
+      ].filter(Boolean)),
       ui.row({ w: "full", gap: 6, align: "center" }, [
         ui.text(scopeLabel, { size: 11, color: "text-weak", grow: 1, minW: 0, noWrap: true, truncate: true }),
         ui.text("排序", { size: 11, color: "text-faint", noWrap: true }),
@@ -1573,13 +1646,31 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const middleList = projectRows.length
       ? ui.col({ key: "hp-projects-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 2, pt: 2 }, projectRows)
-      : homeEmpty(
-          "hp-empty-projects",
-          "folder-plus",
-          "这个分组还没有项目",
-          "点击左侧“项目”标题旁的滑杆按钮，把项目加入这个分组。",
-          { grow: 1 },
-        )
+      : activeGroup
+        ? homeEmpty(
+            "hp-empty-projects",
+            "folder-plus",
+            "这个分组还没有项目",
+            "点击下方“添加项目”，搜索并选择要加入这个分组的项目。",
+            {
+              grow: 1,
+              action: ui.button({
+                key: "hp-empty-add-project",
+                text: "添加项目",
+                icon: "plus",
+                size: "small",
+                variant: "primary",
+                onPress: () => openAddProject(activeGroup.id),
+              }),
+            },
+          )
+        : homeEmpty(
+            "hp-empty-projects",
+            "folder-plus",
+            "还没有项目",
+            "打开一个项目后，它会出现在这里。",
+            { grow: 1 },
+          )
 
     const middleCol = ui.col({ key: "hp-middle", w: 300, h: "full", shrink: false, gap: 8, pr: 12 }, [
       middleHeader,
@@ -2019,6 +2110,185 @@ module.exports = plugin.defineWindow((ctx) => {
     ].join("|")
     return view.Memo("project-groups-search-dialog", version, () =>
       buildSearchDialog(data.projects, doc, routedId, server),
+    )
+  }
+
+  // ---- add-project dialog: search and add projects to one group from Home ---------------
+
+  function buildAddProjectDialog(projects, doc) {
+    const group = doc.groups.find((item) => item.id === dialog.addGroupId) || null
+    if (!group) {
+      return ui.col({ key: "pg-ap-missing", w: "full", h: "full", center: true, gap: 10 }, [
+        ui.icon("folder", { size: 24, color: "icon-weaker" }),
+        ui.text("分组不存在或已被删除", { size: 14, weight: "semibold", color: "text-base" }),
+        ui.button({ key: "pg-ap-missing-close", text: "关闭", variant: "outline", onPress: closeAddProject }),
+      ])
+    }
+    const query = dialog.search.trim()
+    const candidates = L.candidateProjects(projects, doc, group.id, dialog.search, 80)
+    const rows = candidates.map((project) => {
+      const oldGroup = L.groupOf(doc, project.key)
+      return ui.row(
+        {
+          key: "pg-ap-row-" + project.key,
+          w: "full",
+          gap: 9,
+          align: "center",
+          px: 8,
+          py: 6,
+          radius: 7,
+          hover: "surface-hover",
+          help: project.directory || project.key,
+        },
+        [
+          projectAvatar(project, 24),
+          ui.col({ grow: 1, minW: 0, gap: 1 }, [
+            ui.row({ w: "full", gap: 6, align: "center", minW: 0 }, [
+              ui.text(project.name || "未命名项目", {
+                size: 13,
+                weight: "medium",
+                color: project.missing ? "text-faint" : "text-base",
+                noWrap: true,
+                truncate: true,
+                grow: 1,
+                minW: 0,
+              }),
+              !project.active ? ui.badge({ text: "无会话", variant: "subtle" }) : null,
+              oldGroup
+                ? ui.badge({ text: "在 " + oldGroup.name, variant: "subtle", maxW: 130 })
+                : ui.badge({ text: "未分组", variant: "subtle" }),
+            ].filter(Boolean)),
+            ui.text(project.directory || project.key, {
+              size: 11,
+              color: "text-weak",
+              noWrap: true,
+              truncate: true,
+            }),
+          ]),
+          ui.button({
+            key: "pg-ap-add-" + project.key,
+            text: oldGroup ? "移入" : "添加",
+            icon: "plus",
+            size: "small",
+            variant: oldGroup ? "outline" : "primary",
+            onPress: () => addProjectToGroupFromDialog(project.key, group.id),
+          }),
+        ],
+      )
+    })
+
+    const list = rows.length
+      ? ui.col({ key: "pg-ap-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 3 }, rows)
+      : homeEmpty(
+          "pg-ap-empty",
+          query ? "search" : "circle-check",
+          query ? "没有找到匹配的项目" : "没有可添加的项目",
+          query
+            ? "换个关键词试试，或清空搜索查看其他可添加项目。"
+            : "所有已知项目都已在这个分组，或已从列表中删除。",
+          { grow: 1, minH: 180 },
+        )
+
+    return ui.col({ key: "pg-ap-dialog", w: "full", h: "full", gap: 10, pad: 14 }, [
+      ui.row({ key: "pg-ap-head", w: "full", gap: 10, align: "center" }, [
+        ui.icon("folder-plus", { size: 20, color: "accent" }),
+        ui.col({ grow: 1, minW: 0, gap: 2 }, [
+          ui.row({ w: "full", gap: 8, align: "center" }, [
+            ui.text("添加项目", { size: 16, weight: "semibold", color: "text-strong" }),
+            ui.badge({ text: group.name, variant: "subtle", maxW: 220 }),
+            addProjectCount > 0
+              ? ui.badge({ text: "已添加 " + addProjectCount + " 个", variant: "subtle" })
+              : null,
+          ].filter(Boolean)),
+          ui.text("选择要加入分组的项目；已属于其他分组的项目会移动到当前分组。", {
+            size: 12,
+            color: "text-weak",
+            wrap: true,
+          }),
+        ]),
+        ui.button({
+          key: "pg-ap-done",
+          text: "完成",
+          size: "small",
+          variant: "primary",
+          onPress: closeAddProject,
+        }),
+      ]),
+      ui.row(
+        {
+          key: "pg-ap-search-row",
+          w: "full",
+          h: 38,
+          gap: 6,
+          align: "center",
+          px: 8,
+          radius: 8,
+          fill: "surface-1",
+          border: "border-weak",
+          borderWidth: 1,
+        },
+        [
+          ui.icon("search", { size: 16, color: "icon-weak" }),
+          ui.field({
+            key: "pg-ap-search",
+            editor: searchEditor,
+            placeholder: "搜索项目名称或路径…",
+            grow: 1,
+            minW: 0,
+            h: 34,
+            onSubmit: () => {},
+          }),
+          query
+            ? iconBtn({
+                key: "pg-ap-clear",
+                icon: "x",
+                label: "清空搜索",
+                help: "清空搜索",
+                color: "icon-weak",
+                iconSize: 14,
+                size: 26,
+                onPress: () => {
+                  setSearch("")
+                  focusEditor(searchEditor)
+                },
+              })
+            : null,
+        ].filter(Boolean),
+      ),
+      ui.row({ key: "pg-ap-meta", w: "full", gap: 8, align: "center", px: 2 }, [
+        ui.text(
+          query
+            ? "搜索“" + query + "” · 找到 " + candidates.length + " 个可添加项目"
+            : "可添加 " + candidates.length + " 个项目",
+          { size: 11, color: "text-faint", grow: 1, minW: 0, noWrap: true, truncate: true },
+        ),
+        ui.text("分组当前共 " + group.projectKeys.length + " 个项目", {
+          size: 11,
+          color: "text-faint",
+          noWrap: true,
+        }),
+      ]),
+      ui.divider({ key: "pg-ap-divider" }),
+      list,
+    ])
+  }
+
+  function renderAddProjectDialog(view) {
+    const server = currentServerKey()
+    const data = projectData(server)
+    const doc = getDoc()
+    const version = [
+      changed.Version(),
+      docStore.Version(),
+      data.catalog.generation,
+      data.catalog.status,
+      dialog.addGroupId,
+      dialog.search,
+      server || "",
+      data.sessions.length,
+    ].join("|")
+    return view.Memo("project-groups-add-project-dialog", version, () =>
+      buildAddProjectDialog(data.projects, doc),
     )
   }
 
@@ -2830,6 +3100,14 @@ module.exports = plugin.defineWindow((ctx) => {
         iconSize: 15,
         onPress: () => openManager(),
       }),
+  })
+
+  ctx.AddDialog({
+    id: "add-project",
+    title: "添加项目",
+    size: "large",
+    render: renderAddProjectDialog,
+    onDismiss: dismissAddProject,
   })
 
   ctx.AddDialog({
