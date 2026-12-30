@@ -191,4 +191,44 @@ assert.deepEqual(doc.pinnedGroups, ["g1"])
 assert.deepEqual(doc.pinnedProjects, ["k1"])
 assert.deepEqual(doc.pinnedSessions, ["s1"])
 
+// hidden (deleted) projects and forgotten sessions --------------------------------------------
+let deleteDoc = L.emptyDoc()
+deleteDoc = L.createGroup(deleteDoc, "G1", "accent", "g1").doc
+deleteDoc = L.assignProject(deleteDoc, "k1", "g1")
+deleteDoc = L.assignProject(deleteDoc, "k2", "g1")
+deleteDoc = L.togglePinnedProject(deleteDoc, "k2")
+deleteDoc = L.togglePinnedSession(deleteDoc, "s1")
+deleteDoc = L.hideProject(deleteDoc, "k2")
+assert.deepEqual(deleteDoc.hiddenProjects, ["k2"])
+assert.deepEqual(deleteDoc.groups[0].projectKeys, ["k1"])
+assert.deepEqual(deleteDoc.pinnedProjects, [])
+deleteDoc = L.hideProject(deleteDoc, "k2")
+assert.deepEqual(deleteDoc.hiddenProjects, ["k2"])
+deleteDoc = L.forgetSession(deleteDoc, "s1")
+assert.deepEqual(deleteDoc.pinnedSessions, [])
+deleteDoc = L.restoreProject(deleteDoc, "k2")
+assert.deepEqual(deleteDoc.hiddenProjects, [])
+deleteDoc = L.restoreProject(deleteDoc, "missing")
+assert.deepEqual(deleteDoc.hiddenProjects, [])
+
+const normalizedHidden = L.normalizeDoc({
+  groups: [{ id: "g1", name: "G1", projectKeys: ["k1", "k2"] }],
+  pinnedProjects: ["k1", "k2"],
+  hiddenProjects: ["k2", "k2", "", 5],
+})
+assert.deepEqual(normalizedHidden.hiddenProjects, ["k2"])
+assert.deepEqual(normalizedHidden.groups[0].projectKeys, ["k1"])
+assert.deepEqual(normalizedHidden.pinnedProjects, ["k1"])
+
+const candidateMap = {
+  k1: { key: "k1", name: "K1", active: true, sessionCount: 1 },
+  k2: { key: "k2", name: "K2", active: true, sessionCount: 1 },
+  k3: { key: "k3", name: "K3", active: true, sessionCount: 1 },
+}
+let candidateDoc = L.createGroup(L.emptyDoc(), "G1", "accent", "g1").doc
+candidateDoc = L.assignProject(candidateDoc, "k2", "g1")
+candidateDoc = L.hideProject(candidateDoc, "k2")
+const visibleCandidates = L.candidateProjects(candidateMap, candidateDoc, "g1", "", 25)
+assert.deepEqual(visibleCandidates.map((project) => project.key).sort(), ["k1", "k3"])
+
 console.log("logic tests passed")

@@ -6,7 +6,7 @@
 
 [简体中文](README.md) | **English**
 
-> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with sorting for groups, projects, and sessions, right-click pinning, plus project and conversation search.
+> A GUI plugin for **OpenCode Desktop 2.7.x** that turns Home into a **three-pane project browser**: groups on the left, all projects of the selected group in the middle, and all sessions of the selected project on the right — with sorting for groups, projects, and sessions, right-click pinning and deletion, plus project and conversation search.
 
 > Contains only plugin source code, icons, docs, and tests. No OpenCode config, API keys, tokens, account data, or local data are included.
 
@@ -29,6 +29,10 @@
   - Right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session”; when already pinned, the menu shows “Unpin” with a check mark.
   - Pinned groups move to the top of the groups list; pinned projects move to the top of their group (and are also prioritized in the All / Ungrouped views); pinned sessions move to the top of the project’s session list. Pinned items take precedence over the current sort mode, and unpinning returns them to their original sorted position.
   - Pinned rows show a pin icon, and pinned state is saved automatically across restarts. Pinning works in the Home three-pane view, the search dialog, and the sidebar view.
+- **Right-click deletion**
+  - **Delete group**: right-click a group and choose “Delete Group”. After confirmation, the group configuration is removed; its projects are not deleted and become ungrouped.
+  - **Delete project**: right-click a project and choose “Delete Project”. After confirmation, the project is removed from groups, pins, Home, search, and the sidebar list; **no local files or conversations are deleted**. Deleted projects stay under “Project Groups Manager → Deleted” and can be restored at any time with “Restore”.
+  - **Delete conversation**: right-click a conversation and choose “Delete Conversation”. After confirmation, the plugin calls the OpenCode server's `DELETE /api/session/<id>` to permanently delete the conversation and its subagents (this cannot be undone) and cleans up local pin records. If the server is offline or the request fails, the failure reason is shown.
 - **Group management**
   - Create, rename, delete, move groups up/down, and pick a group color.
   - Assign projects from “All Projects” with a per-row dropdown, or search and add projects inside a group; projects in another group can be moved with one click.
@@ -44,7 +48,9 @@
 
 ![Search projects and conversations](docs/screenshot-search.png)
 
-![Right-click to pin a group, project, or session](docs/screenshot-pin.png)
+![Right-click pinning menu](docs/screenshot-pin.png)
+
+![Delete project confirmation](docs/screenshot-delete.png)
 
 ## Installation
 
@@ -93,12 +99,14 @@ icons/
    - Or choose a group from the dropdown on each row under “All Projects”.
 4. Manual sorting: set group sorting to “Manual” and use the up/down arrows on the selected group row; set project sorting to “Manual” and use the up/down arrows on the selected project row. Manual movement swaps within the same pinned/unpinned partition and never crosses it.
 5. Pinning: right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session” to move it to the top of its list; right-click again and choose “Unpin” to restore it. Pinned items show a pin icon.
+6. Deletion: right-click a group, project, or conversation and choose “Delete Group / Delete Project / Delete Conversation”, then confirm in the dialog. Deleting a project only hides it from the plugin's lists and it can be restored under “Project Groups Manager → Deleted”; deleting a group never deletes projects; deleting a conversation permanently removes the conversation and its subagents and cannot be undone.
 
 ## Compatibility
 
 - Target: **OpenCode Desktop 2.7.x** (the GUI plugin API is experimental; contract `1.22`).
-- Uses the GUI plugin slots `window.overlay`, `sidebar.section`, `sidebar.header`, and `titlebar.end`, plus the `Store`, `Sessions`, `Server`, `Layout`, `Tabs`, `Dialog`, `Commands`, and `System` services.
+- Uses the GUI plugin slots `window.overlay`, `sidebar.section`, `sidebar.header`, and `titlebar.end`, plus the `Store`, `Sessions`, `Server`, `Layout`, `Tabs`, `Dialog`, `Commands`, `System`, `Menu`, and `Toast` services; declares the `server-write` capability, used only to send `DELETE /api/session/<id>` to the current OpenCode server when the user confirms deleting a conversation.
 - In the top-tabs layout, `window.overlay` takes over Home to render the three-pane project browser. In the sidebar layout, groups are shown in the left sidebar.
+- “Delete Project” hides/removes a project at the plugin-list level only; it does not delete files on disk or conversations, and it does not modify OpenCode server project records. Deleting a conversation does permanently delete the OpenCode server session and cannot be undone.
 - The “All” scope matches the native Home projects column (current/used projects plus projects already placed in a group). Older unused projects remain searchable under “All Projects” in the manager.
 
 ## Project Structure
@@ -107,7 +115,7 @@ icons/
 opencode-project-groups/
 ├── plugin.toml                 # Plugin manifest (contract 1.22, declares the doc store)
 ├── init.js                     # Window half: Home browser, sidebar, manager/search dialogs, commands
-├── logic.js                    # Pure data logic: groups, dedupe, search, sorting (Node-testable)
+├── logic.js                    # Pure data logic: groups, dedupe, search, sorting, pinning, deletion/hiding (Node-testable)
 ├── icons/                      # Bundled SVG icons (Lucide style)
 ├── test/logic.test.cjs         # Logic unit tests (no third-party dependencies)
 ├── docs/                       # README screenshots (demo data)
@@ -127,13 +135,13 @@ node --check logic.js
 node test/logic.test.cjs
 ```
 
-The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, pinned partitions and unpinning, search, and candidate filtering.
+The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, pinned partitions and unpinning, deleting/hiding and restoring projects, clearing pinned records of deleted conversations, search, and candidate filtering.
 
 ## Security & Privacy
 
 - This repository contains only plugin code, icons, tests, and demo screenshots. It contains **no** API keys, tokens, cookies, account credentials, local databases, or OpenCode config.
 - Screenshots use fictional demo projects (`/Users/demo/code/...`) and contain no real project paths or session content.
-- At runtime the plugin only reads project and session metadata and stores group data through OpenCode's `Store`. It makes no network requests and does not read credentials.
+- At runtime the plugin only reads project and session metadata and stores group data through OpenCode's `Store`. It sends `DELETE /api/session/<id>` to the current OpenCode server only when the user confirms deleting a conversation; it makes no external network requests and does not read credentials.
 - `.gitignore` excludes `opencode.json(c)`, `config.local.yaml`, `*.local.yaml`, `.env*`, `signing.key`, `secrets/`, databases, logs, and build output.
 
 ## License

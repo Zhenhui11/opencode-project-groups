@@ -29,6 +29,7 @@ function emptyDoc() {
     pinnedGroups: [],
     pinnedProjects: [],
     pinnedSessions: [],
+    hiddenProjects: [],
   }
 }
 
@@ -54,6 +55,7 @@ function cloneDoc(doc) {
     pinnedGroups: doc.pinnedGroups.slice(),
     pinnedProjects: doc.pinnedProjects.slice(),
     pinnedSessions: doc.pinnedSessions.slice(),
+    hiddenProjects: doc.hiddenProjects.slice(),
   }
 }
 
@@ -123,6 +125,13 @@ function normalizeDoc(raw) {
   doc.pinnedGroups = uniqueStrings(raw.pinnedGroups).filter((id) => groupIds.has(id))
   doc.pinnedProjects = uniqueStrings(raw.pinnedProjects)
   doc.pinnedSessions = uniqueStrings(raw.pinnedSessions)
+  const hiddenProjects = uniqueStrings(raw.hiddenProjects)
+  const hiddenSet = new Set(hiddenProjects)
+  for (const group of doc.groups) {
+    group.projectKeys = group.projectKeys.filter((key) => !hiddenSet.has(key))
+  }
+  doc.pinnedProjects = doc.pinnedProjects.filter((key) => !hiddenSet.has(key))
+  doc.hiddenProjects = hiddenProjects
   return doc
 }
 
@@ -445,6 +454,29 @@ function togglePinnedSession(doc, sessionId) {
   return next
 }
 
+/** Hide a project from the plugin's lists without touching files or sessions. */
+function hideProject(doc, projectKey) {
+  const next = cloneDoc(doc)
+  if (!next.hiddenProjects.includes(projectKey)) next.hiddenProjects.push(projectKey)
+  for (const group of next.groups) {
+    group.projectKeys = group.projectKeys.filter((key) => key !== projectKey)
+  }
+  next.pinnedProjects = next.pinnedProjects.filter((key) => key !== projectKey)
+  return next
+}
+
+function restoreProject(doc, projectKey) {
+  const next = cloneDoc(doc)
+  next.hiddenProjects = next.hiddenProjects.filter((key) => key !== projectKey)
+  return next
+}
+
+function forgetSession(doc, sessionId) {
+  const next = cloneDoc(doc)
+  next.pinnedSessions = next.pinnedSessions.filter((id) => id !== sessionId)
+  return next
+}
+
 function setGroupSort(doc, sort) {
   const next = cloneDoc(doc)
   next.groupSort = GROUP_SORTS.includes(sort) ? sort : "manual"
@@ -509,7 +541,8 @@ function groupColor(group) {
 function candidateProjects(projects, doc, groupId, query, inactiveLimit) {
   const group = doc.groups.find((g) => g.id === groupId)
   const member = new Set(group ? group.projectKeys : [])
-  const all = sortedProjects(projects).filter((p) => !member.has(p.key))
+  const hidden = new Set(doc.hiddenProjects || [])
+  const all = sortedProjects(projects).filter((p) => !member.has(p.key) && !hidden.has(p.key))
   const needle = String(query || "").trim()
   if (needle) return searchProjects(all, needle)
   const limit = Number.isFinite(inactiveLimit) ? inactiveLimit : 25
@@ -547,6 +580,9 @@ module.exports = {
   togglePinnedGroup,
   togglePinnedProject,
   togglePinnedSession,
+  hideProject,
+  restoreProject,
+  forgetSession,
   setGroupSort,
   setProjectSort,
   setSessionSort,

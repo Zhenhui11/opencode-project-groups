@@ -289,15 +289,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function confirmDeleteGroup(groupId) {
-    commit(L.deleteGroup(getDoc(), groupId))
-    dialog.confirmDeleteId = ""
-    if (dialog.view === groupId) {
-      dialog.view = getDoc().groups.length ? "all" : "ungrouped"
-      dialog.search = ""
-      if (searchEditor.Text() !== "") searchEditor.SetText("")
-    }
-    changed.Fire()
-    focusEditor(searchEditor)
+    const group = getDoc().groups.find((item) => item.id === groupId)
+    deleteGroupNow(groupId, group ? group.name : "")
   }
 
   function moveGroupBy(groupId, delta) {
@@ -470,7 +463,7 @@ module.exports = plugin.defineWindow((ctx) => {
         hoverGroup: true,
         help: project.directory || project.key,
         onContextMenu: (event) =>
-          openPinMenu(event, "project", project.key, project.name || project.key),
+          openItemMenu(event, "project", project.key, project.name || project.key),
       },
       [
         ui.row(
@@ -554,7 +547,7 @@ module.exports = plugin.defineWindow((ctx) => {
             help: session.title || "未命名会话",
             onPress: () => openSession(session, server),
             onContextMenu: (event) =>
-              openPinMenu(event, "session", session.id, session.title || "未命名会话"),
+              openItemMenu(event, "session", session.id, session.title || "未命名会话", { server }),
           },
           [
             waiting ? dot("status-warning", "等待处理") : busy ? dot("accent", "正在运行") : ui.box({ w: 6, h: 6, shrink: false }),
@@ -610,7 +603,7 @@ module.exports = plugin.defineWindow((ctx) => {
         radius: 6,
         hover: "surface-hover",
         hoverGroup: true,
-        onContextMenu: (event) => openPinMenu(event, "group", group.id, group.name),
+        onContextMenu: (event) => openItemMenu(event, "group", group.id, group.name),
       },
       [
         ui.row(
@@ -758,6 +751,11 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const data = projectData(props.server)
     const doc = getDoc()
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const visibleProjects = {}
+    for (const key of Object.keys(data.projects)) {
+      if (!hiddenSet.has(key)) visibleProjects[key] = data.projects[key]
+    }
     const routed = Sessions.Routed()
     const routedId = routed ? routed.id : ""
     const version = [
@@ -770,7 +768,7 @@ module.exports = plugin.defineWindow((ctx) => {
       data.sessions.length,
       routedId,
     ].join("|")
-    return view.Memo("project-groups-sidebar", version, () => buildSidebar(props, data.projects, doc, routedId))
+    return view.Memo("project-groups-sidebar", version, () => buildSidebar(props, visibleProjects, doc, routedId))
   }
 
   // ---- Home: three-pane project browser (groups / projects / sessions) -----------------------
@@ -886,12 +884,22 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function openPinMenu(event, kind, id, title) {
+  let deleteDialogOpen = false
+
+  function itemNoun(kind) {
+    return kind === "group" ? "分组" : kind === "project" ? "项目" : "会话"
+  }
+
+  function itemDeleteLabel(kind) {
+    return kind === "session" ? "删除对话" : "删除" + itemNoun(kind)
+  }
+
+  function openItemMenu(event, kind, id, title, options) {
     const doc = getDoc()
     const list =
       kind === "group" ? doc.pinnedGroups : kind === "project" ? doc.pinnedProjects : doc.pinnedSessions
     const pinned = isPinned(list, id)
-    const noun = kind === "group" ? "分组" : kind === "project" ? "项目" : "会话"
+    const noun = itemNoun(kind)
     const x = event && typeof event.x === "number" ? event.x : 0
     const y = event && typeof event.y === "number" ? event.y : 0
     task.spawn(async () => {
@@ -906,13 +914,151 @@ module.exports = plugin.defineWindow((ctx) => {
               icon: "pin",
               checked: pinned,
             },
+            { kind: "separator" },
+            {
+              id: "delete",
+              title: itemDeleteLabel(kind),
+              icon: "trash-2",
+              danger: true,
+            },
           ],
         })
         if (picked === "toggle-pin") togglePin(kind, id, title)
+        else if (picked === "delete") openDeleteConfirm(kind, id, title, options)
       } catch (error) {
         // Context menu is best-effort; ignore host menu failures.
       }
     })
+  }
+
+  function openDeleteConfirm(kind, id, title, options) {
+    if (deleteDialogOpen) return
+    const label =
+      title || (kind === "group" ? "未命名分组" : kind === "project" ? "未命名项目" : "未命名对话")
+    const opts = options || {}
+    const spec =
+      kind === "group"
+        ? {
+            title: "删除分组",
+            body: "确定删除分组“" + label + "”吗？分组内的项目不会被删除，会变为未分组。",
+            confirmLabel: "删除",
+            cancelLabel: "取消",
+            destructive: true,
+          }
+        : kind === "project"
+          ? {
+              title: "删除项目",
+              body:
+                "确定从项目列表删除“" +
+                label +
+                "”吗？不会删除本地文件和对话；可在“项目分组管理 → 已删除”中恢复。",
+              confirmLabel: "删除",
+              cancelLabel: "取消",
+              destructive: true,
+            }
+          : {
+              title: "删除对话",
+              body: "确定删除对话“" + label + "”吗？该对话及其子对话会被永久删除，且无法恢复。",
+              confirmLabel: "删除",
+              cancelLabel: "取消",
+              destructive: true,
+            }
+    task.spawn(async () => {
+      if (deleteDialogOpen) return
+      deleteDialogOpen = true
+      let confirmed = false
+      try {
+        confirmed = await Dialog.ConfirmAsync(spec)
+      } catch (error) {
+        confirmed = false
+      } finally {
+        deleteDialogOpen = false
+      }
+      if (!confirmed) return
+      if (kind === "group") deleteGroupNow(id, label)
+      else if (kind === "project") deleteProjectNow(id, label)
+      else deleteSessionNow(id, label, opts.server)
+    })
+  }
+
+  function deleteGroupNow(groupId, name) {
+    const doc = getDoc()
+    if (!doc.groups.some((group) => group.id === groupId)) return
+    const next = L.deleteGroup(doc, groupId)
+    commit(next)
+    dialog.confirmDeleteId = ""
+    if (dialog.view === groupId) {
+      dialog.view = next.groups.length ? "all" : "ungrouped"
+      dialog.search = ""
+      if (searchEditor.Text() !== "") searchEditor.SetText("")
+    }
+    if (homeTab === groupId) {
+      homeTab = "all"
+      homeProjectKey = ""
+    }
+    changed.Fire()
+    try {
+      Toast.Success("已删除分组", name || "")
+    } catch (error) {
+      // Toast feedback is optional.
+    }
+  }
+
+  function deleteProjectNow(projectKey, name) {
+    const doc = getDoc()
+    commit(L.hideProject(doc, projectKey))
+    if (homeProjectKey === projectKey) homeProjectKey = ""
+    changed.Fire()
+    try {
+      Toast.Success("已删除项目", name || "")
+    } catch (error) {
+      // Toast feedback is optional.
+    }
+  }
+
+  async function deleteSessionNow(sessionId, title, serverKey) {
+    try {
+      if (!Server.IsLive()) {
+        Toast.Error("删除对话失败", "当前服务器不可用")
+        return
+      }
+      const result = await Server.RequestAsync(
+        "DELETE",
+        "/api/session/" + Server.EncodeUri(sessionId),
+        null,
+        { server: serverKey || undefined },
+      )
+      if (!result || !result.ok) {
+        const body = result && result.json
+        const reason =
+          (result && result.error) ||
+          (body && (body.message || body.error || body.info)) ||
+          (result ? "HTTP " + result.status : "服务器未响应")
+        Toast.Error("删除对话失败", String(reason))
+        return
+      }
+      commit(L.forgetSession(getDoc(), sessionId))
+      changed.Fire()
+      Toast.Success("已删除对话", title || "")
+    } catch (error) {
+      try {
+        Toast.Error("删除对话失败", String((error && error.message) || error))
+      } catch (toastError) {
+        // Ignore toast failures.
+      }
+    }
+  }
+
+  function restoreHiddenProject(projectKey, name) {
+    const doc = getDoc()
+    if (!doc.hiddenProjects.includes(projectKey)) return
+    commit(L.restoreProject(doc, projectKey))
+    changed.Fire()
+    try {
+      Toast.Success("已恢复项目", name || "")
+    } catch (error) {
+      // Toast feedback is optional.
+    }
   }
 
   function groupPeerPosition(doc, groupId) {
@@ -1052,7 +1198,7 @@ module.exports = plugin.defineWindow((ctx) => {
         hoverGroup: true,
         help: entry.name,
         onContextMenu:
-          entry.kind === "group" ? (event) => openPinMenu(event, "group", entry.id, entry.name) : undefined,
+          entry.kind === "group" ? (event) => openItemMenu(event, "group", entry.id, entry.name) : undefined,
       },
       [
         ui.row(
@@ -1258,7 +1404,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildHomeOverlay(props, projects, doc, routedId, server, width, height) {
-    const allProjects = L.sortedProjects(projects)
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const allProjects = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const groupedKeys = {}
     for (const group of doc.groups) {
       for (const key of group.projectKeys) groupedKeys[key] = true
@@ -1356,7 +1503,10 @@ module.exports = plugin.defineWindow((ctx) => {
     let scopeProjects
     if (effectiveTab === "all") scopeProjects = base
     else if (effectiveTab === "ungrouped") scopeProjects = ungrouped
-    else if (activeGroup) scopeProjects = activeGroup.projectKeys.map((key) => projects[key] || L.placeholderProject(key))
+    else if (activeGroup)
+      scopeProjects = activeGroup.projectKeys
+        .filter((key) => !hiddenSet.has(key))
+        .map((key) => projects[key] || L.placeholderProject(key))
     else scopeProjects = []
 
     const canManualProjects = !!activeGroup
@@ -1368,7 +1518,8 @@ module.exports = plugin.defineWindow((ctx) => {
       doc.pinnedProjects,
     )
 
-    const selectedProject = homeProjectKey ? projects[homeProjectKey] || null : null
+    const selectedProject =
+      homeProjectKey && !hiddenSet.has(homeProjectKey) ? projects[homeProjectKey] || null : null
     const projectSortOptions = []
     if (canManualProjects) projectSortOptions.push({ value: "manual", label: "手动排序" })
     projectSortOptions.push(
@@ -1416,7 +1567,7 @@ module.exports = plugin.defineWindow((ctx) => {
         onDown: () => moveProjectBy(activeGroup.id, project.key, 1),
         pinned,
         onContextMenu: (event) =>
-          openPinMenu(event, "project", project.key, project.name || project.key),
+          openItemMenu(event, "project", project.key, project.name || project.key),
       })
     })
 
@@ -1496,7 +1647,7 @@ module.exports = plugin.defineWindow((ctx) => {
         homeSessionRow(session, routedId === session.id, server, "", false, {
           pinned: isPinned(doc.pinnedSessions, session.id),
           onContextMenu: (event) =>
-            openPinMenu(event, "session", session.id, session.title || "未命名会话"),
+            openItemMenu(event, "session", session.id, session.title || "未命名会话", { server }),
         }),
       )
       const sessionList = sessionRows.length
@@ -1611,7 +1762,7 @@ module.exports = plugin.defineWindow((ctx) => {
         help: project.directory || project.key,
         onPress: () => chooseSearchProject(project),
         onContextMenu: (event) =>
-          openPinMenu(event, "project", project.key, project.name || project.key),
+          openItemMenu(event, "project", project.key, project.name || project.key),
       },
       [
         projectAvatar(project, 24),
@@ -1683,7 +1834,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildSearchDialog(projects, doc, routedId, server) {
-    const allProjects = L.sortedProjects(projects)
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const allProjects = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const groupedKeys = {}
     for (const group of doc.groups) {
       for (const key of group.projectKeys) groupedKeys[key] = true
@@ -1788,7 +1940,7 @@ module.exports = plugin.defineWindow((ctx) => {
           searchSessionRow(entry, routedId === entry.session.id, server, {
             pinned: isPinned(doc.pinnedSessions, entry.session.id),
             onContextMenu: (event) =>
-              openPinMenu(event, "session", entry.session.id, entry.session.title || "未命名会话"),
+              openItemMenu(event, "session", entry.session.id, entry.session.title || "未命名会话", { server }),
           }),
         ),
       )
@@ -1910,7 +2062,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildLeftPane(doc, projects, activeView) {
-    const all = L.sortedProjects(projects)
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const all = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const activeUngrouped = all.filter((project) => project.active && !L.groupOf(doc, project.key))
 
     const rows = [
@@ -1929,10 +2082,13 @@ module.exports = plugin.defineWindow((ctx) => {
           activeView,
           {
             pinned: isPinned(doc.pinnedGroups, group.id),
-            onContextMenu: (event) => openPinMenu(event, "group", group.id, group.name),
+            onContextMenu: (event) => openItemMenu(event, "group", group.id, group.name),
           },
         ),
       )
+    }
+    if (hiddenSet.size > 0) {
+      rows.push(navItem("pg-nav-hidden", "hidden", "trash-2", "已删除", hiddenSet.size, "", activeView))
     }
 
     return ui.col({ key: "pg-left", w: 224, h: "full", shrink: false, gap: 8, pad: 12, fill: "bg-weak" }, [
@@ -2174,7 +2330,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildAllView(doc, projects, catalog) {
-    const all = L.sortedProjects(projects)
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const all = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const query = dialog.search.trim()
     const matches = query ? L.searchProjects(all, query) : all
     const rows = []
@@ -2236,7 +2393,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildUngroupedView(doc, projects, catalog) {
-    const all = L.sortedProjects(projects)
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const all = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const ungrouped = all.filter((project) => !L.groupOf(doc, project.key))
     const query = dialog.search.trim()
     const matches = query ? L.searchProjects(ungrouped, query) : ungrouped.filter((project) => project.active)
@@ -2280,7 +2438,10 @@ module.exports = plugin.defineWindow((ctx) => {
     const groupPos = groupPeerPosition(doc, group.id)
     const index = groupPos.index
     const color = L.groupColor(group)
-    const members = orderedGroupProjects(group, doc).map((key) => projects[key] || L.placeholderProject(key))
+    const hiddenSet = new Set(doc.hiddenProjects || [])
+    const members = orderedGroupProjects(group, doc)
+      .filter((key) => !hiddenSet.has(key))
+      .map((key) => projects[key] || L.placeholderProject(key))
     const renaming = dialog.renameId === group.id
     const confirmDelete = dialog.confirmDeleteId === group.id
     const candidates = L.candidateProjects(projects, doc, group.id, dialog.search, 25)
@@ -2479,9 +2640,79 @@ module.exports = plugin.defineWindow((ctx) => {
     ].filter(Boolean))
   }
 
+  function buildHiddenView(doc, projects, catalog) {
+    const hiddenKeys = doc.hiddenProjects || []
+    const hiddenProjects = hiddenKeys.map((key) => projects[key] || L.placeholderProject(key))
+    const query = dialog.search.trim()
+    const matches = query ? L.searchProjects(hiddenProjects, query) : hiddenProjects
+    const rows = matches.map((project) =>
+      ui.row(
+        {
+          key: "pg-hidden-" + project.key,
+          w: "full",
+          gap: 8,
+          align: "center",
+          px: 8,
+          py: 6,
+          radius: 7,
+          hover: "surface-hover",
+          help: project.directory || project.key,
+        },
+        [
+          projectAvatar(project, 22),
+          ui.col({ grow: 1, minW: 0, gap: 1 }, [
+            ui.text(project.name || "未命名项目", {
+              size: 13,
+              weight: "medium",
+              color: "text-base",
+              noWrap: true,
+              truncate: true,
+            }),
+            ui.text(project.directory || project.key, {
+              size: 11,
+              color: "text-weak",
+              noWrap: true,
+              truncate: true,
+            }),
+          ]),
+          ui.button({
+            key: "pg-restore-" + project.key,
+            text: "恢复",
+            icon: "refresh",
+            size: "small",
+            variant: "outline",
+            onPress: () => restoreHiddenProject(project.key, project.name || project.key),
+          }),
+        ],
+      ),
+    )
+    const list = rows.length
+      ? ui.col({ key: "pg-hidden-list", w: "full", gap: 2, grow: 1, minH: 0, scrollY: true, pr: 4 }, rows)
+      : hiddenKeys.length === 0
+        ? emptyState(
+            "pg-hidden-empty",
+            "circle-check",
+            "没有已删除的项目",
+            "在 Home 或侧边栏右键项目并选择“删除项目”后，会暂时收在这里，可以随时恢复。",
+          )
+        : emptyState("pg-hidden-empty", "search", "没有找到匹配的项目", "换个关键词试试，或清空搜索查看全部已删除项目。")
+    return ui.col({ key: "pg-hidden-view", grow: 1, minW: 0, h: "full", pad: 18, gap: 10 }, [
+      managerHeader(
+        "已删除项目",
+        "右键删除的项目会暂时隐藏在这里，不会删除本地文件或对话；点击“恢复”即可重新显示。",
+        catalog,
+      ),
+      searchField("pg-hidden-search", "搜索已删除项目…"),
+      ui.row({ w: "full", gap: 8, align: "center", px: 2 }, [
+        ui.text(String(matches.length) + " 个已删除项目", { size: 11, color: "text-faint", grow: 1 }),
+      ]),
+      list,
+    ])
+  }
+
   function buildManager(projects, doc, catalog) {
     const activeView =
-      dialog.view === "new" || dialog.view === "all" || dialog.view === "ungrouped"
+      dialog.view === "new" || dialog.view === "all" || dialog.view === "ungrouped" || dialog.view === "hidden"
         ? dialog.view
         : doc.groups.some((group) => group.id === dialog.view)
           ? dialog.view
@@ -2491,6 +2722,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (activeView === "new") right = buildNewGroupView(doc)
     else if (activeView === "all") right = buildAllView(doc, projects, catalog)
     else if (activeView === "ungrouped") right = buildUngroupedView(doc, projects, catalog)
+    else if (activeView === "hidden") right = buildHiddenView(doc, projects, catalog)
     else {
       const group = doc.groups.find((item) => item.id === activeView)
       right = group ? buildGroupView(group, doc, projects, catalog) : buildAllView(doc, projects, catalog)
