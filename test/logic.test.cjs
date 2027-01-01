@@ -231,4 +231,34 @@ candidateDoc = L.hideProject(candidateDoc, "k2")
 const visibleCandidates = L.candidateProjects(candidateMap, candidateDoc, "g1", "", 25)
 assert.deepEqual(visibleCandidates.map((project) => project.key).sort(), ["k1", "k3"])
 
+// opened projects stay visible before they have sessions -------------------------------------
+let openedDoc = L.emptyDoc()
+openedDoc = L.rememberOpenedProject(openedDoc, "k1")
+openedDoc = L.rememberOpenedProject(openedDoc, "k1")
+openedDoc = L.rememberOpenedProject(openedDoc, "k2")
+assert.deepEqual(openedDoc.openedProjects, ["k1", "k2"])
+openedDoc = L.hideProject(openedDoc, "k2")
+assert.deepEqual(openedDoc.openedProjects, ["k1"])
+const normalizedOpened = L.normalizeDoc({
+  hiddenProjects: ["k3"],
+  openedProjects: ["k1", "k1", "k3", "", 9],
+})
+assert.deepEqual(normalizedOpened.openedProjects, ["k1"])
+
+const homeBaseMap = {
+  active: { key: "active", name: "Active", active: true, sessionCount: 1 },
+  grouped: { key: "grouped", name: "Grouped", active: false, sessionCount: 0 },
+  opened: { key: "opened", name: "Opened", active: false, sessionCount: 0 },
+  idle: { key: "idle", name: "Idle", active: false, sessionCount: 0 },
+  hidden: { key: "hidden", name: "Hidden", active: true, sessionCount: 1 },
+}
+let homeBaseDoc = L.createGroup(L.emptyDoc(), "G1", "accent", "g1").doc
+homeBaseDoc = L.assignProject(homeBaseDoc, "grouped", "g1")
+homeBaseDoc = L.rememberOpenedProject(homeBaseDoc, "opened")
+homeBaseDoc = L.hideProject(homeBaseDoc, "hidden")
+assert.deepEqual(
+  L.homeBaseProjects(homeBaseMap, homeBaseDoc).map((project) => project.key).sort(),
+  ["active", "grouped", "opened"],
+)
+
 console.log("logic tests passed")

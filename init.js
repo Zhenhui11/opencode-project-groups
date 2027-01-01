@@ -31,6 +31,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App")
   const Commands = ctx.GetService("Commands")
   const System = ctx.GetService("System")
+  const Workspace = ctx.GetService("Workspace")
   const Menu = ctx.GetService("Menu")
   const Toast = ctx.GetService("Toast")
 
@@ -60,6 +61,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let searchQuery = ""
   let searchOpening = false
   let addProjectCount = 0
+  let openingProject = false
   // Set by the sidebar slot during a render pass. On Home, the overlay replaces the native
   // projects column only when the navigation sidebar is not mounted (top-tabs layout or a
   // collapsed sidebar); a mounted sidebar already shows the groups itself.
@@ -231,9 +233,83 @@ module.exports = plugin.defineWindow((ctx) => {
     else focusSearchRetry()
   }
 
+  function openProjectFolder() {
+    if (openingProject) return
+    const server = currentServerKey()
+    if (server && server !== "local") {
+      // Remote servers use the host's own picker; local projects stay in Home without a draft.
+      Layout.OpenProject(server)
+      return
+    }
+    openingProject = true
+    task.spawn(async () => {
+      try {
+        const dir = await Workspace.PickDirectoryAsync({ title: "打开项目" })
+        if (!dir) return
+        if (!Server.IsLive()) {
+          Toast.Error("打开项目失败", "当前服务器不可用")
+          return
+        }
+        const result = await Server.RequestAsync(
+          "GET",
+          "/api/location?location%5Bdirectory%5D=" + Server.EncodeUri(dir),
+          undefined,
+          { server: server || undefined },
+        )
+        if (!result || !result.ok) {
+          const body = result && result.json
+          const reason =
+            (result && result.error) ||
+            (body && (body.message || body.error || body.info)) ||
+            (result ? "HTTP " + result.status : "服务器未响应")
+          Toast.Error("打开项目失败", String(reason))
+          return
+        }
+        const info = result.json && (result.json.data || result.json)
+        const project = (info && info.project) || {}
+        const displayDir = project.directory || (info && info.directory) || dir
+        const key = L.normalizeDir(project.canonical || displayDir)
+        if (!key) {
+          Toast.Error("打开项目失败", "无法识别项目路径")
+          return
+        }
+        const doc = L.rememberOpenedProject(getDoc(), key)
+        commit(doc)
+        refreshCatalog()
+        const group = L.groupOf(doc, key)
+        homeTab = group ? group.id : "ungrouped"
+        homeProjectKey = key
+        changed.Fire()
+        let route = null
+        try {
+          route = App.Route()
+        } catch (error) {
+          route = null
+        }
+        if (!route || route.kind !== "home") {
+          try {
+            Commands.Run("home")
+          } catch (error) {
+            // Navigation is best-effort; the project selection is kept for Home.
+          }
+        }
+        Toast.Success("已打开项目", L.basename(displayDir))
+      } catch (error) {
+        try {
+          Toast.Error("打开项目失败", String((error && error.message) || error))
+        } catch (toastError) {
+          // Ignore toast failures.
+        }
+      } finally {
+        openingProject = false
+      }
+    })
+  }
+
   function openProjectFromManager(projectKey) {
-    const doc = getDoc()
-    const group = L.groupOf(doc, projectKey)
+    const nextDoc = L.rememberOpenedProject(getDoc(), projectKey)
+    commit(nextDoc)
+    const group = L.groupOf(nextDoc, projectKey)
     Dialog.Close()
     homeTab = group ? group.id : "ungrouped"
     homeProjectKey = projectKey
@@ -1500,13 +1576,9 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildHomeOverlay(props, projects, doc, routedId, server, width, height) {
     const hiddenSet = new Set(doc.hiddenProjects || [])
     const allProjects = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
-    const groupedKeys = {}
-    for (const group of doc.groups) {
-      for (const key of group.projectKeys) groupedKeys[key] = true
-    }
-    // Match the native Home projects column: current/used projects, plus any project already
-    // placed in a group (even if it has no recent session).
-    const base = allProjects.filter((project) => project.active || groupedKeys[project.key])
+    // Match the native Home projects column: active projects, projects opened explicitly,
+    // plus any project already placed in a group (even if it has no recent session).
+    const base = L.homeBaseProjects(projects, doc)
     const ungrouped = base.filter((project) => !L.groupOf(doc, project.key))
     const effectiveTab =
       homeTab === "all" || homeTab === "ungrouped" || doc.groups.some((group) => group.id === homeTab)
@@ -1541,10 +1613,10 @@ module.exports = plugin.defineWindow((ctx) => {
         key: "hp-add-project",
         icon: "folder-plus",
         label: "打开项目…",
-        help: "打开项目…",
+        help: "打开项目（加入项目列表，不新建会话）",
         color: "icon-weak",
         iconSize: 16,
-        onPress: () => Layout.OpenProject(server || "local"),
+        onPress: openProjectFolder,
       }),
       iconBtn({
         key: "hp-manage",
@@ -1956,13 +2028,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function buildSearchDialog(projects, doc, routedId, server) {
-    const hiddenSet = new Set(doc.hiddenProjects || [])
-    const allProjects = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
-    const groupedKeys = {}
-    for (const group of doc.groups) {
-      for (const key of group.projectKeys) groupedKeys[key] = true
-    }
-    const base = allProjects.filter((project) => project.active || groupedKeys[project.key])
+    const base = L.homeBaseProjects(projects, doc)
     const query = searchQuery.trim()
     const needle = query.toLowerCase()
 
@@ -2718,11 +2784,14 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function buildUngroupedView(doc, projects, catalog) {
     const hiddenSet = new Set(doc.hiddenProjects || [])
+    const openedSet = new Set(doc.openedProjects || [])
     const all = L.sortedProjects(projects).filter((project) => !hiddenSet.has(project.key))
     const ungrouped = all.filter((project) => !L.groupOf(doc, project.key))
     const query = dialog.search.trim()
-    const matches = query ? L.searchProjects(ungrouped, query) : ungrouped.filter((project) => project.active)
-    const activeCount = ungrouped.filter((project) => project.active).length
+    const matches = query
+      ? L.searchProjects(ungrouped, query)
+      : ungrouped.filter((project) => project.active || openedSet.has(project.key))
+    const activeCount = ungrouped.filter((project) => project.active || openedSet.has(project.key)).length
 
     const rows = matches.map((project) => projectRow(project, doc, "", "ungrouped"))
     let list

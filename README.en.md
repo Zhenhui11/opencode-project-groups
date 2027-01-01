@@ -19,6 +19,7 @@
   - **Middle pane · All Projects**: shows all projects in the selected group; the header shows “All Projects” and the count, with the current scope (All / Ungrouped / group name) underneath.
   - **Right pane · All Conversations**: selecting a project in the middle lists all of its sessions on the right; when no project is selected, it shows “Select a project to see all conversations”.
   - Click a session to open it. Use `+` on a project row or “New Session” in the right pane to start a new session in that project.
+  - **Open project (without creating a session)**: click the folder-plus button to the right of the “Projects” heading in the left pane and choose a local folder. The project is registered and shown in Home: if it is already in a group, that group is selected; otherwise “Ungrouped” is selected, and the project is selected with its existing conversations shown on the right (a new project shows that it has no conversations yet). **No draft is created and no new session is opened automatically**; click “New Session” on the right when you are ready to chat. Remote servers still use the host folder picker.
   - **Search projects and conversations**: click the top search box to open the “Search Projects & Conversations” dialog. Type a keyword to search project names/paths and conversation titles/project names at once; results are split into Projects and Conversations — click a project to jump to all of its conversations, or click a conversation to open it directly. “Automations / Settings / Help” stay at the bottom of the left pane.
   - **Add projects within a group**: when a custom group is selected, an **Add Project** button appears to the right of the “All Projects” header in the middle pane; an empty group shows a centered “Add Project” call-to-action; the group context menu also offers “Add Project”. The dialog focuses its search box automatically, lets you search by project name or path, and labels each candidate as “Ungrouped / In <group> / No sessions”. You can add several projects in a row; projects in another group show “Move here”, and the group count, candidate list, and “Added N” counter update immediately.
 - **Sorting**
@@ -42,9 +43,11 @@
 - **Sidebar integration** (sidebar layout)
   - The same grouped project section appears in the sidebar, and both the whole section and individual groups can be collapsed.
 - **Local auto-save**
-  - Groups, sort modes, collapsed state, and expanded projects are stored in OpenCode plugin storage (`Store.Value("doc")`; `plugin.toml` declares `[[stores]] name = "doc"`) and survive restarts.
+  - Groups, sort modes, collapsed state, expanded projects, pin/delete records, and opened projects (`openedProjects`) are stored in OpenCode plugin storage (`Store.Value("doc")`; `plugin.toml` declares `[[stores]] name = "doc"`) and survive restarts.
 - **Always-available entry points**
   - The sliders button at the end of the titlebar, the sliders button beside “Projects” on Home, the top search bar on Home, and the “Manage Project Groups” / “Search Projects & Conversations” commands in the command palette.
+
+![Open project (selects the project without opening a session)](docs/screenshot-open-project.png)
 
 ![Group manager dialog](docs/screenshot-manager.png)
 
@@ -106,14 +109,16 @@ icons/
 5. Pinning: right-click a group, project, or session and choose “Pin Group / Pin Project / Pin Session” to move it to the top of its list; right-click again and choose “Unpin” to restore it. Pinned items show a pin icon.
 6. Deletion: right-click a group, project, or conversation and choose “Delete Group / Delete Project / Delete Conversation”, then confirm in the dialog. Deleting a project only hides it from the plugin's lists and it can be restored under “Project Groups Manager → Deleted”; deleting a group never deletes projects; deleting a conversation permanently removes the conversation and its subagents and cannot be undone.
 7. Adding projects: select a group in the Home left pane and click **Add Project** to the right of the “All Projects” header in the middle pane (or use the centered button in an empty group); you can also right-click a group and choose “Add Project”. Search by project name or path and click “Add / Move here” to add it to the current group. Add as many as you like, then click “Done” or close the dialog.
+8. Opening a project: click the folder-plus button to the right of the “Projects” heading in the left pane and choose a folder. It is registered and selected in Home only — no draft is created and no new session is opened automatically. Click “New Session” on the right when you want to start chatting.
 
 ## Compatibility
 
 - Target: **OpenCode Desktop 2.7.x** (the GUI plugin API is experimental; contract `1.22`).
-- Uses the GUI plugin slots `window.overlay`, `sidebar.section`, `sidebar.header`, and `titlebar.end`, plus the `Store`, `Sessions`, `Server`, `Layout`, `Tabs`, `Dialog`, `Commands`, `System`, `Menu`, and `Toast` services; declares the `server-write` capability, used only to send `DELETE /api/session/<id>` to the current OpenCode server when the user confirms deleting a conversation.
+- Uses the GUI plugin slots `window.overlay`, `sidebar.section`, `sidebar.header`, and `titlebar.end`, plus the `Store`, `Sessions`, `Server`, `Layout`, `Tabs`, `Dialog`, `Commands`, `System`, `Workspace`, `Menu`, and `Toast` services; declares the `server-write` capability, used only to send `DELETE /api/session/<id>` to the current OpenCode server when the user confirms deleting a conversation.
 - In the top-tabs layout, `window.overlay` takes over Home to render the three-pane project browser. In the sidebar layout, groups are shown in the left sidebar.
+- For local servers, “Open Project” picks a folder through `Workspace.PickDirectoryAsync` and calls `GET /api/location` to register the project with OpenCode; it only updates Home's selection and never creates a session. Remote servers fall back to the host's `Layout.OpenProject`.
 - “Delete Project” hides/removes a project at the plugin-list level only; it does not delete files on disk or conversations, and it does not modify OpenCode server project records. Deleting a conversation does permanently delete the OpenCode server session and cannot be undone.
-- The “All” scope matches the native Home projects column (current/used projects plus projects already placed in a group). Older unused projects remain searchable under “All Projects” in the manager.
+- The “All” scope matches the native Home projects column (current/used projects + explicitly opened projects + projects already placed in a group). Older unused projects remain searchable under “All Projects” in the manager.
 
 ## Project Structure
 
@@ -141,7 +146,7 @@ node --check logic.js
 node test/logic.test.cjs
 ```
 
-The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, pinned partitions and unpinning, deleting/hiding and restoring projects, clearing pinned records of deleted conversations, search, and candidate filtering.
+The logic tests cover document normalization, directory normalization, project deduplication, session ownership, group create/move/rename/delete, single-group ownership, in-group project reordering, group/project/session sort modes, pinned partitions and unpinning, deleting/hiding and restoring projects, opened-project visibility, clearing pinned records of deleted conversations, search, and candidate filtering.
 
 ## Security & Privacy
 

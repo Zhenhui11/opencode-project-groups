@@ -30,6 +30,7 @@ function emptyDoc() {
     pinnedProjects: [],
     pinnedSessions: [],
     hiddenProjects: [],
+    openedProjects: [],
   }
 }
 
@@ -56,6 +57,7 @@ function cloneDoc(doc) {
     pinnedProjects: doc.pinnedProjects.slice(),
     pinnedSessions: doc.pinnedSessions.slice(),
     hiddenProjects: doc.hiddenProjects.slice(),
+    openedProjects: doc.openedProjects.slice(),
   }
 }
 
@@ -132,6 +134,7 @@ function normalizeDoc(raw) {
   }
   doc.pinnedProjects = doc.pinnedProjects.filter((key) => !hiddenSet.has(key))
   doc.hiddenProjects = hiddenProjects
+  doc.openedProjects = uniqueStrings(raw.openedProjects).filter((key) => !hiddenSet.has(key))
   return doc
 }
 
@@ -280,6 +283,19 @@ function sortedProjects(projects) {
       if (b.lastActive !== a.lastActive) return b.lastActive - a.lastActive
       return String(a.name).localeCompare(String(b.name))
     })
+}
+
+/** Projects Home and search show: active sessions, grouped projects, and explicitly opened ones. */
+function homeBaseProjects(projects, doc) {
+  const hidden = new Set((doc && doc.hiddenProjects) || [])
+  const grouped = new Set()
+  for (const group of (doc && doc.groups) || []) {
+    for (const key of group.projectKeys || []) grouped.add(key)
+  }
+  const opened = new Set((doc && doc.openedProjects) || [])
+  return sortedProjects(projects).filter(
+    (project) => !hidden.has(project.key) && (project.active || grouped.has(project.key) || opened.has(project.key)),
+  )
 }
 
 function placeholderProject(key) {
@@ -462,12 +478,20 @@ function hideProject(doc, projectKey) {
     group.projectKeys = group.projectKeys.filter((key) => key !== projectKey)
   }
   next.pinnedProjects = next.pinnedProjects.filter((key) => key !== projectKey)
+  next.openedProjects = next.openedProjects.filter((key) => key !== projectKey)
   return next
 }
 
 function restoreProject(doc, projectKey) {
   const next = cloneDoc(doc)
   next.hiddenProjects = next.hiddenProjects.filter((key) => key !== projectKey)
+  return next
+}
+
+/** Keep a project visible in Home even before it has sessions (opened via "Open project"). */
+function rememberOpenedProject(doc, projectKey) {
+  const next = cloneDoc(doc)
+  if (projectKey && !next.openedProjects.includes(projectKey)) next.openedProjects.push(projectKey)
   return next
 }
 
@@ -565,6 +589,7 @@ module.exports = {
   isBusySession,
   buildProjectMap,
   sortedProjects,
+  homeBaseProjects,
   placeholderProject,
   searchProjects,
   groupOf,
@@ -582,6 +607,7 @@ module.exports = {
   togglePinnedSession,
   hideProject,
   restoreProject,
+  rememberOpenedProject,
   forgetSession,
   setGroupSort,
   setProjectSort,
